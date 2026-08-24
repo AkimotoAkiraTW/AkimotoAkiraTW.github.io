@@ -19,14 +19,14 @@ export const appConfig: ApplicationConfig = {
     }),
     provideLocalFirst({
       dbName: 'LocalToolkitDB',
-      // v3: SupplierProfile 改為通用欄位（mainProducts / sourceLocation / leadTimeNotes /
-      // deliveryTerms / paymentTerms），並新增 Partner.industry。未部署前由使用者清除瀏覽資料。
-      dbVersion: 3,
+      // v4: 新增 marketBriefSnapshots，金融快報把每次成功的 API 結果整包覆寫進 IndexedDB。
+      dbVersion: 4,
       stores: {
         partners:
           'id, displayName, primaryPhone, primaryCity, partnerType, isCustomer, isSupplier, isActive, updatedAt, isDeleted',
         customerCategories: 'id, name, sortOrder, isDeleted',
         supplierCategories: 'id, name, sortOrder, isDeleted',
+        marketBriefSnapshots: 'id, kind, updatedAt',
       },
       mode: 'local-only',
     }),

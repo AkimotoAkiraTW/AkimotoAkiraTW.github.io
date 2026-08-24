@@ -50,6 +50,16 @@ export class Collection<T extends BaseEntity> {
     return record;
   }
 
+  async put(item: T & { id: string }): Promise<T> {
+    const record = {
+      ...item,
+      updatedAt: new Date().toISOString(),
+      isDeleted: false,
+    } as T;
+    await this.table.put(record);
+    return record;
+  }
+
   async update(id: string, updates: Partial<Omit<T, 'id'>>): Promise<void> {
     const recordUpdates = {
       ...updates,

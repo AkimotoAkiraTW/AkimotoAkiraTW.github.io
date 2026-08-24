@@ -92,6 +92,11 @@ export const routes: Routes = [
     loadComponent: () => import('./features/tools/ff14-glamour/ff14-glamour.component').then(m => m.Ff14GlamourComponent),
   },
   {
+    path: 'tools/market-brief',
+    title: '金融市場快報 | KC',
+    loadComponent: () => import('./features/tools/market-brief/market-brief.component').then(m => m.MarketBriefComponent),
+  },
+  {
     path: '**',
     redirectTo: '',
   },

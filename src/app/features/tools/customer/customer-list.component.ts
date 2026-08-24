@@ -82,6 +82,7 @@ import { ResponsiveTableComponent, ColumnCellDirective } from '../../../shared/c
             [data]="partners()"
             [displayedColumns]="displayedColumns"
             [columnLabels]="columnLabels"
+            [visibleRows]="null"
             [rowClickable]="true"
             [selectedRowId]="selectedPartner()?.id"
             (rowActivate)="openDetail($event)"

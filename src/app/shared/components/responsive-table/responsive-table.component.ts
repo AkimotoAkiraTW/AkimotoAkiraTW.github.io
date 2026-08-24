@@ -3,6 +3,18 @@ import { CommonModule } from '@angular/common';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 
+export type TableCellTone = 'up' | 'down' | 'flat';
+
+export interface TableCellView {
+  text?: string;
+  tone?: TableCellTone;
+  image?: string;
+  badge?: string;
+  sub?: string;
+}
+
+export type TableCell = string | number | boolean | null | undefined | TableCellView;
+
 @Directive({
   selector: '[appColumnCell]',
   standalone: true,
@@ -12,19 +24,26 @@ export class ColumnCellDirective {
   constructor(public templateRef: TemplateRef<any>) {}
 }
 
+function isCellView(value: unknown): value is TableCellView {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return 'text' in value || 'image' in value || 'badge' in value || 'sub' in value || 'tone' in value;
+}
+
 @Component({
   selector: 'app-responsive-table',
   standalone: true,
   imports: [CommonModule, MatButtonModule, MatIconModule],
   template: `
-    <div class="responsive-container">
-      <!-- Desktop table -->
+    <div
+      class="responsive-container"
+      [class.is-capped]="isCapped()"
+      [style.--visible-rows]="visibleRows() ?? 0">
       <div class="desktop-wrapper">
         <table class="data-table">
           <thead>
             <tr>
-              <th *ngFor="let col of displayedColumns()" [class]="'col-' + col">
-                {{ columnLabels()[col] || col }}
+              <th *ngFor="let col of resolvedColumns()" [class]="'col-' + col">
+                {{ resolvedLabels()[col] || col }}
               </th>
             </tr>
           </thead>
@@ -36,16 +55,18 @@ export class ColumnCellDirective {
               [class.is-selected]="rowClickable() && selectedRowId() === row['id']"
               (click)="onRowClick(row, $event)"
             >
-              <td *ngFor="let col of displayedColumns()" [class]="'cell-' + col">
+              <td *ngFor="let col of resolvedColumns()" [class]="'cell-' + col">
                 <ng-container *ngIf="getTemplate(col) as tpl; else defaultCell">
                   <ng-container *ngTemplateOutlet="tpl; context: { $implicit: row, index: idx }"></ng-container>
                 </ng-container>
-                <ng-template #defaultCell>{{ row[col] }}</ng-template>
+                <ng-template #defaultCell>
+                  <ng-container [ngTemplateOutlet]="cellView" [ngTemplateOutletContext]="{ $implicit: row[col] }"></ng-container>
+                </ng-template>
               </td>
             </tr>
 
             <tr *ngIf="data().length === 0">
-              <td [attr.colspan]="displayedColumns().length" class="empty-cell">
+              <td [attr.colspan]="resolvedColumns().length" class="empty-cell">
                 <div class="empty-state">
                   <mat-icon>inbox</mat-icon>
                   <p>尚無任何資料記錄</p>
@@ -56,7 +77,6 @@ export class ColumnCellDirective {
         </table>
       </div>
 
-      <!-- Mobile cards -->
       <div class="mobile-grid">
         <div
           *ngFor="let row of data(); let idx = index"
@@ -67,12 +87,14 @@ export class ColumnCellDirective {
         >
           <div class="card-content">
             <div *ngFor="let col of mobileDisplayedColumns()" class="field-row">
-              <span class="field-label">{{ columnLabels()[col] || col }}</span>
+              <span class="field-label">{{ resolvedLabels()[col] || col }}</span>
               <div class="field-value">
                 <ng-container *ngIf="getTemplate(col) as tpl; else defaultCellMobile">
                   <ng-container *ngTemplateOutlet="tpl; context: { $implicit: row, index: idx }"></ng-container>
                 </ng-container>
-                <ng-template #defaultCellMobile>{{ row[col] }}</ng-template>
+                <ng-template #defaultCellMobile>
+                  <ng-container [ngTemplateOutlet]="cellView" [ngTemplateOutletContext]="{ $implicit: row[col] }"></ng-container>
+                </ng-template>
               </div>
             </div>
           </div>
@@ -90,20 +112,47 @@ export class ColumnCellDirective {
         </div>
       </div>
     </div>
+
+    <ng-template #cellView let-value>
+      @if (asCell(value); as cell) {
+        <div class="name-cell" [class]="'tone-' + (cell.tone || 'none')">
+          @if (cell.image) {
+            <img [src]="cell.image" [alt]="cell.text || ''" width="20" height="20" />
+          }
+          <span>{{ cell.text ?? '—' }}</span>
+          @if (cell.sub) {
+            <small>{{ cell.sub }}</small>
+          }
+          @if (cell.badge) {
+            <small class="badge">{{ cell.badge }}</small>
+          }
+        </div>
+      } @else {
+        {{ value == null || value === '' ? '—' : value }}
+      }
+    </ng-template>
   `,
   styles: [`
     .responsive-container { width: 100%; position: relative; }
 
-    /* ── Desktop Table ── */
     .desktop-wrapper {
       display: block;
       width: 100%;
       border-radius: var(--radius-xl);
       overflow-x: auto;
-      overflow-y: hidden;
+      overflow-y: auto;
       border: 1px solid var(--border-color);
       background: var(--surface-color);
       box-shadow: var(--shadow-sm);
+    }
+
+    .responsive-container.is-capped .desktop-wrapper {
+      max-height: calc(var(--table-header-height, 48px) + (var(--visible-rows) * var(--table-row-height, 52px)));
+    }
+
+    .responsive-container.is-capped .mobile-grid {
+      max-height: calc(var(--visible-rows) * 168px);
+      overflow-y: auto;
     }
 
     @media (max-width: 768px) {
@@ -125,6 +174,10 @@ export class ColumnCellDirective {
     }
 
     .data-table thead th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--surface-alt);
       padding: var(--space-lg) var(--space-2xl);
       font-weight: 700;
       color: var(--text-secondary);
@@ -139,14 +192,8 @@ export class ColumnCellDirective {
       transition: background var(--transition-fast);
     }
 
-    .data-table tbody tr.table-row:last-child {
-      border-bottom: none;
-    }
-
-    .data-table tbody tr.table-row:hover {
-      background: var(--surface-overlay);
-    }
-
+    .data-table tbody tr.table-row:last-child { border-bottom: none; }
+    .data-table tbody tr.table-row:hover { background: var(--surface-overlay); }
     .data-table tbody tr.table-row.is-clickable { cursor: pointer; }
 
     .data-table tbody tr.table-row.is-selected {
@@ -161,10 +208,7 @@ export class ColumnCellDirective {
       white-space: nowrap;
     }
 
-    .data-table tbody td.cell-name {
-      white-space: normal;
-      min-width: 200px;
-    }
+    .data-table tbody td.cell-name { white-space: normal; min-width: 200px; }
 
     .empty-cell { padding: var(--space-3xl) !important; }
     .empty-cell .empty-state {
@@ -180,7 +224,6 @@ export class ColumnCellDirective {
     }
     .empty-cell .empty-state p { font-size: 15px; }
 
-    /* ── Mobile Cards ── */
     .mobile-grid {
       display: none;
       flex-direction: column;
@@ -260,14 +303,36 @@ export class ColumnCellDirective {
     }
 
     .mobile-empty { padding: var(--space-3xl) var(--space-lg); }
-
     .col-actions, .cell-actions { text-align: right !important; }
+
+    .name-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .name-cell img { border-radius: 50%; }
+    .name-cell small, .badge {
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .badge {
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      background: var(--accent-soft);
+      color: var(--accent-color);
+    }
+    .tone-up { color: var(--state-success); font-weight: 700; }
+    .tone-down { color: var(--state-danger); font-weight: 700; }
+    .tone-flat { color: var(--text-secondary); }
+    .tone-none { color: inherit; font-weight: inherit; }
   `],
 })
 export class ResponsiveTableComponent<T extends Record<string, any>> {
   data = input<T[]>([]);
-  displayedColumns = input<string[]>([]);
-  columnLabels = input<Record<string, string>>({});
+  displayedColumns = input<readonly string[]>([]);
+  columnLabels = input<Readonly<Record<string, string>>>({});
+  /** 同時可見列數。傳 `null` 則不限制高度。 */
+  visibleRows = input<number | null>(10);
   rowClickable = input(false);
   selectedRowId = input<string | undefined>(undefined);
 
@@ -275,12 +340,31 @@ export class ResponsiveTableComponent<T extends Record<string, any>> {
 
   @ContentChildren(ColumnCellDirective) cells!: QueryList<ColumnCellDirective>;
 
-  mobileDisplayedColumns = computed<string[]>(() => {
-    return this.displayedColumns().filter((col) => col !== 'actions');
+  readonly isCapped = computed(() => {
+    const rows = this.visibleRows();
+    return rows != null && rows > 0;
+  });
+
+  readonly resolvedColumns = computed<readonly string[]>(() => {
+    const specified = this.displayedColumns();
+    if (specified.length) return specified;
+    const first = this.data()[0];
+    if (!first) return [];
+    return Object.keys(first).filter((key) => key !== 'id');
+  });
+
+  readonly resolvedLabels = computed(() => this.columnLabels());
+
+  mobileDisplayedColumns = computed<readonly string[]>(() => {
+    return this.resolvedColumns().filter((col) => col !== 'actions');
   });
 
   hasActionsColumn(): boolean {
-    return this.displayedColumns().includes('actions');
+    return this.resolvedColumns().includes('actions');
+  }
+
+  asCell(value: unknown): TableCellView | null {
+    return isCellView(value) ? value : null;
   }
 
   getTemplate(columnName: string): TemplateRef<any> | null {

@@ -94,5 +94,13 @@
     "icon": "checkroom",
     "route": "ff14-glamour",
     "category": "life"
+  },
+  {
+    "id": "market-brief",
+    "name": "金融市場快報",
+    "description": "瀏覽器直接整理加密貨幣近即時行情、穩定幣與 TVL，以及台股／美股最近交易日重點。",
+    "icon": "show_chart",
+    "route": "market-brief",
+    "category": "life"
   }
 ]
