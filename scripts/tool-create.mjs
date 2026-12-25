@@ -50,7 +50,7 @@ import { ToolLayoutComponent } from '../tool-layout.component';
   imports: [ToolLayoutComponent],
   template: \`
     <app-tool-layout
-      title="${displayName}"
+      heading="${displayName}"
       description="在此實作工具邏輯。">
       <p class="tool-placeholder">工具開發中…</p>
     </app-tool-layout>

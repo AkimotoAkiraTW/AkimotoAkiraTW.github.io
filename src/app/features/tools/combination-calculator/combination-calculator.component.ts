@@ -104,6 +104,9 @@ import {
                 <span class="hint">左鍵單擊切換狀態：預設(灰色) ➔ 必含(綠色) ➔ 排除(紅色) ➔ 預設</span>
               </div>
               <div class="interactive-pool-wrapper">
+                @if (poolError()) {
+                  <p class="hint" role="alert">{{ poolError() }}</p>
+                }
                 <div class="interactive-pool">
                   @for (num of poolNumbers(); track num) {
                     <div
@@ -441,11 +444,17 @@ export class CombinationCalculatorComponent implements OnInit {
   private clipboard = inject(Clipboard);
   private platformId = inject(PLATFORM_ID);
   
+  /** 區間不合法時不展開號碼池，避免輸入過程中渲染大量節點而卡死 */
+  poolError = computed(() => {
+    const result = validateParams(this.minNum(), this.maxNum(), 1, 1, [], []);
+    return result.valid ? '' : result.error ?? '母體區間無效。';
+  });
+
   poolNumbers = computed(() => {
     const min = this.minNum();
     const max = this.maxNum();
     const nums: number[] = [];
-    if (min <= max) {
+    if (!this.poolError()) {
       for (let i = min; i <= max; i++) nums.push(i);
     }
     return nums;
@@ -497,13 +506,13 @@ export class CombinationCalculatorComponent implements OnInit {
     }
   }
   
-  onMinChange(val: number) {
-    this.minNum.set(val || 1);
+  onMinChange(val: number | null) {
+    this.minNum.set(val ?? 1);
     this.cleanStates();
   }
   
-  onMaxChange(val: number) {
-    this.maxNum.set(val || 1);
+  onMaxChange(val: number | null) {
+    this.maxNum.set(val ?? 1);
     this.cleanStates();
   }
   
@@ -585,6 +594,14 @@ export class CombinationCalculatorComponent implements OnInit {
   }
   
   shareConfig() {
+    const check = validateParams(
+      this.minNum(), this.maxNum(), this.nVal(), this.kVal(),
+      this.desiredNumbers(), this.excludedNumbers(),
+    );
+    if (!check.valid) {
+      this.snackBar.open(check.error || '參數無效', '關閉', { duration: 5000 });
+      return;
+    }
     const state: ShareState = {
       min: this.minNum(),
       max: this.maxNum(),

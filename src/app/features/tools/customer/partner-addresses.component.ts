@@ -1,5 +1,4 @@
 import { ChangeDetectorRef, Component, inject, input } from '@angular/core';
-import { MatOptionModule } from '@angular/material/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { CITIES } from './partner.model';
@@ -14,7 +13,6 @@ import {
   selector: 'app-partner-addresses',
   standalone: true,
   imports: [
-    MatOptionModule,
     MatButtonModule,
     MatIconModule,
     UiTextFieldComponent,
@@ -72,11 +70,8 @@ import {
                   class="city-field"
                   label="縣市"
                   [field]="form().addresses[idx].city"
-                >
-                  @for (c of cities; track c) {
-                    <mat-option [value]="c">{{ c }}</mat-option>
-                  }
-                </ui-select-field>
+                  [options]="cityOptions"
+                />
                 <ui-text-field
                   label="鄉鎮區"
                   [field]="form().addresses[idx].district"
@@ -203,7 +198,7 @@ export class PartnerAddressesComponent {
 
   private readonly cdr = inject(ChangeDetectorRef);
 
-  cities = CITIES;
+  readonly cityOptions = CITIES.map((city) => ({ value: city, label: city }));
 
   addAddress() {
     this.modelSignal().update((m: any) => {

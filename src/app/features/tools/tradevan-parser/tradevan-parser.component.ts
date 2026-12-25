@@ -5,14 +5,14 @@ import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatCardModule } from '@angular/material/card';
-import { MatOptionModule } from '@angular/material/core';
 import {
   UiSelectFieldComponent,
   UiTextFieldComponent,
 } from '../../../shared/components/form-primitives';
 import { MatTooltipModule } from '@angular/material/tooltip';
+import { readTextFile } from '../../../shared/utils/text-file';
 import { ToolLayoutComponent } from '../tool-layout.component';
-import { TradevanParserService, TradevanRecord } from './tradevan-parser.service';
+import { TradevanParserService, TradevanRecord, findDuplicateInvoices } from './tradevan-parser.service';
 
 @Component({
   selector: 'app-tradevan-parser',
@@ -20,7 +20,7 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormsModule, MatButtonModule, MatIconModule, MatCardModule,
-    MatOptionModule, UiSelectFieldComponent, UiTextFieldComponent, MatTooltipModule,
+    UiSelectFieldComponent, UiTextFieldComponent, MatTooltipModule,
     ToolLayoutComponent,
   ],
   template: `
@@ -39,7 +39,8 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
               <mat-icon inline>percent</mat-icon> 一般應稅稅率
             </label>
             <div class="rate-input-wrap">
-              <input type="number" class="rate-input" [(ngModel)]="generalRatePct"
+              <input type="number" class="rate-input" [ngModel]="generalRatePct()"
+                     (ngModelChange)="setGeneralRate($event)"
                      min="0" max="100" step="0.1">
               <span class="rate-unit">%</span>
             </div>
@@ -50,7 +51,7 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
 
     <!-- 上傳區 -->
     <div class="drop-zone" [class.dragover]="isDragging()"
-         (click)="fileInput.click()"
+         (click)="fileInput.value = ''; fileInput.click()"
          (dragover)="onDragOver($event)" (dragleave)="onDragLeave($event)" (drop)="onDrop($event)">
       <input #fileInput type="file" accept=".csv" multiple style="display:none"
              (change)="onFileChange($event)">
@@ -58,6 +59,10 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
       <div class="drop-title">拖曳或點選上傳關貿發票下載檔 (.CSV)</div>
       <div class="drop-sub">支援一次上傳多個 CSV 檔案 · 格式：發票號碼、發票日期、單位代碼...</div>
     </div>
+
+    @for (notice of notices(); track notice) {
+      <p class="parse-notice" role="status"><mat-icon inline>warning</mat-icon> {{ notice }}</p>
+    }
 
     @if (allRows().length > 0) {
 
@@ -75,7 +80,7 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
         </div>
 
         <div class="stat-group">
-          <div class="stat-group-title">⚡ 應稅（{{ generalRatePct }}%）— 依施行細則第 32-1 條整期逆算</div>
+          <div class="stat-group-title">⚡ 應稅（{{ generalRatePct() }}%）— 依施行細則第 32-1 條整期逆算</div>
           <div class="stat-grid">
             <div class="stat-card"><span class="stat-label">B2C 含稅總額</span><span class="stat-val">{{ fmt(stats().b2cGross) }}</span><span class="stat-sub">逆算來源</span></div>
             <div class="stat-card"><span class="stat-label">B2C 未稅銷售額</span><span class="stat-val green">{{ fmt(stats().b2cSalesAgg) }}</span></div>
@@ -101,12 +106,7 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
       <mat-card appearance="outlined" class="filter-card">
         <mat-card-content class="tool-form-shell">
           <div class="filter-row">
-            <ui-select-field class="filter-field" label="類型" [(ngModel)]="filterType" (ngModelChange)="applyFilter()">
-              <mat-option value="valid">全部正常</mat-option>
-              <mat-option value="b2c">自然人(B2C)</mat-option>
-              <mat-option value="b2b">法人(B2B)</mat-option>
-              <mat-option value="void">作廢</mat-option>
-            </ui-select-field>
+            <ui-select-field class="filter-field" label="類型" [(ngModel)]="filterType" (ngModelChange)="applyFilter()" [options]="typeOptions" />
             <ui-text-field
               class="filter-field search-field"
               label="搜尋"
@@ -115,7 +115,7 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
               placeholder="發票號碼 / 統編 / 名稱"
             />
             <span class="result-count">顯示 {{ filteredRows().length }} 筆</span>
-            <button mat-stroked-button (click)="svc.exportCsv(allRows(), generalRatePct / 100)">
+            <button mat-stroked-button (click)="svc.exportCsv(allRows(), generalRatePct() / 100)">
               <mat-icon>download</mat-icon> 匯出 CSV
             </button>
             <button mat-button (click)="reset()">
@@ -178,6 +178,17 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
 </app-tool-layout>
   `,
   styles: [`
+    .parse-notice {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      margin: 0 0 12px;
+      border-radius: var(--radius-md);
+      background: var(--state-warning-soft);
+      color: var(--text-primary);
+    }
+
     .tool-content { padding-bottom: 60px; }
     .rate-card { margin-bottom: 20px; border-color: var(--border-color) !important; }
     .rate-row { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; padding: 4px 0; }
@@ -246,16 +257,23 @@ import { TradevanParserService, TradevanRecord } from './tradevan-parser.service
 export class TradevanParserComponent {
   svc = inject(TradevanParserService);
 
-  generalRatePct = 5;
+  readonly generalRatePct = signal(5);
   isDragging  = signal(false);
+  notices     = signal<string[]>([]);
   allRows     = signal<TradevanRecord[]>([]);
   filteredRows = signal<TradevanRecord[]>([]);
 
+  readonly typeOptions = [
+    { value: 'valid', label: '全部正常' },
+    { value: 'b2c', label: '自然人(B2C)' },
+    { value: 'b2b', label: '法人(B2B)' },
+    { value: 'void', label: '作廢' },
+  ];
   filterType  = 'valid';
   searchText  = '';
 
   readonly stats = computed(() =>
-    this.svc.calcStats(this.allRows(), this.generalRatePct / 100)
+    this.svc.calcStats(this.allRows(), this.generalRatePct() / 100)
   );
 
   onDragOver(e: DragEvent)  { e.preventDefault(); this.isDragging.set(true); }
@@ -266,10 +284,21 @@ export class TradevanParserComponent {
   private async handleFiles(files: FileList | null | undefined) {
     if (!files?.length) return;
     const parsed: TradevanRecord[] = [];
+    let skipped = 0;
     for (const file of Array.from(files)) {
-      const text = await file.text();
-      parsed.push(...this.svc.parseCSV(text));
+      const text = await readTextFile(file);
+      const result = this.svc.parseCSV(text);
+      parsed.push(...result.records);
+      skipped += result.skipped;
     }
+    const duplicates = findDuplicateInvoices(parsed);
+    this.notices.set([
+      ...(parsed.length === 0 ? ['找不到任何發票資料，請確認檔案為關貿發票下載檔。'] : []),
+      ...(skipped > 0 ? [`有 ${skipped} 行不符合發票格式，未納入計算。`] : []),
+      ...(duplicates.length > 0
+        ? [`有 ${duplicates.length} 個發票號碼重複，金額會重複計算：${duplicates.slice(0, 3).join('、')}${duplicates.length > 3 ? '…' : ''}`]
+        : []),
+    ]);
     this.allRows.set(parsed);
     this.applyFilter();
   }
@@ -290,10 +319,18 @@ export class TradevanParserComponent {
   }
 
   reset() {
+    this.notices.set([]);
     this.allRows.set([]);
     this.filteredRows.set([]);
     this.filterType = 'valid';
     this.searchText = '';
+  }
+
+  setGeneralRate(value: unknown) { this.generalRatePct.set(this.toRate(value)); }
+
+  /** 清空輸入時 number input 會給 null；稅率限制在 0–100 */
+  private toRate(value: unknown): number {
+    return Math.min(100, Math.max(0, Number(value) || 0));
   }
 
   fmt(n: number) { return '$' + n.toLocaleString(); }

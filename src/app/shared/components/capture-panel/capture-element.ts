@@ -1,3 +1,4 @@
+import { localDateStamp } from '../../utils/download';
 /** 把 DOM 區塊轉成 PNG blob（html-to-image，按需載入）。 */
 
 function backgroundColor(): string {
@@ -273,6 +274,6 @@ export function downloadBlob(blob: Blob, filename: string): void {
 }
 
 export function stampFilename(prefix: string): string {
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = localDateStamp();
   return `${prefix}-${stamp}.png`;
 }

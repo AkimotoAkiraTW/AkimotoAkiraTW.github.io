@@ -1,4 +1,6 @@
 import { Injectable } from '@angular/core';
+import { toCsv } from '../../../shared/utils/csv';
+import { downloadCsv, localDateStamp } from '../../../shared/utils/download';
 
 // ─── 資料模型 ─────────────────────────────────────────────────────────────────
 
@@ -48,12 +50,30 @@ export interface MediaStats {
   // 零稅率 (taxType='0' or '2')
   zeroCount: number;
   zeroSales: number;
-  // 免稅 (taxType='F' or '3')
+  // 免稅 (taxType='3')
   exCount: number;
   exSales: number;
   // 總計
   totalSales: number;
   totalTax: number;
+  /** 課稅別無法辨識、未計入任何銷售額的筆數 */
+  unclassifiedCount: number;
+}
+
+export interface MediaParseResult {
+  records: MediaRecord[];
+  /** 長度不足而未納入的行數 */
+  skipped: number;
+}
+
+/** 計算內容完全相同的重複筆數（例如同一份檔案上傳兩次）；同號多筆明細不算重複 */
+export function countDuplicateRecords(rows: readonly MediaRecord[]): number {
+  const seen = new Set(
+    rows.map((r) =>
+      [r.period, r.sellerId, r.buyerId, r.track, r.invNo, r.amount, r.origTax, r.taxType, r.specialTaxCode].join('|'),
+    ),
+  );
+  return rows.length - seen.size;
 }
 
 // ─── Service ──────────────────────────────────────────────────────────────────
@@ -65,12 +85,16 @@ export class MediaParserService {
    * 解析媒體申報 TXT 檔案內容（固定寬度格式，81 Bytes/行）
    * 依財政部《營業稅電子資料申報繳稅作業要點》附件格式
    */
-  parseFile(text: string, filename: string): MediaRecord[] {
+  parseFile(text: string, filename: string): MediaParseResult {
     const lines = text.split(/\r?\n/);
     const records: MediaRecord[] = [];
+    let skipped = 0;
 
     for (const raw of lines) {
-      if (raw.length < 72) continue;
+      if (raw.length < 72) {
+        if (raw.trim()) skipped++;
+        continue;
+      }
 
       // ── 欄位截取（0-indexed）────────────────────────────────────────────────
       // 0-22  (23): 申報資訊
@@ -129,7 +153,7 @@ export class MediaParserService {
       });
     }
 
-    return records;
+    return { records, skipped };
   }
 
   /**
@@ -171,13 +195,13 @@ export class MediaParserService {
     const taxAmount   = b2cTaxAgg + b2bTax;
     const taxGross    = taxSales + taxAmount;
 
-    // ── 特種稅額 (specialTaxCode has value) ─────────────────────────────────
-    const specialRows    = rows.filter(r => r.specialTaxCode !== '' && !r.isVoid);
+    // ── 特種稅額 (specialTaxCode has value；零稅率／免稅另計，避免重複加總) ─────────────────────────────────
+    const specialRows    = rows.filter(r => r.specialTaxCode !== '' && !r.isExempt);
     const specialB2cRows = specialRows.filter(r => r.isB2C);
     const specialB2bRows = specialRows.filter(r => !r.isB2C);
 
     const specialB2cGross    = specialB2cRows.reduce((s, r) => s + r.amount, 0);
-    const specialB2cSalesAgg = specialRate > 0 ? Math.round(specialB2cGross / (1 + specialRate)) : 0;
+    const specialB2cSalesAgg = Math.round(specialB2cGross / (1 + specialRate));
     const specialB2cTaxAgg   = specialB2cGross - specialB2cSalesAgg;
     const specialB2bSales    = specialB2bRows.reduce((s, r) => s + r.amount, 0);
     const specialB2bTax      = specialB2bRows.reduce((s, r) => s + r.origTax, 0);
@@ -188,8 +212,8 @@ export class MediaParserService {
     const zeroRows  = rows.filter(r => r.taxType === '0' || r.taxType === '2');
     const zeroSales = zeroRows.reduce((s, r) => s + r.amount, 0);
 
-    // ── 免稅 ─────────────────────────────────────────────────────────────────
-    const exRows  = rows.filter(r => r.taxType === 'F' || r.taxType === '3');
+    // ── 免稅（F 為作廢，不得計入銷售額）─────────────────────────────────────────────────────────────────
+    const exRows  = rows.filter(r => r.taxType === '3');
     const exSales = exRows.reduce((s, r) => s + r.amount, 0);
 
     // ── 總計 ─────────────────────────────────────────────────────────────────
@@ -206,13 +230,15 @@ export class MediaParserService {
       zeroCount: zeroRows.length, zeroSales,
       exCount: exRows.length, exSales,
       totalSales, totalTax,
+      unclassifiedCount: rows.length - generalTaxRows.length - specialRows.length
+        - rows.filter(r => r.isExempt).length,
     };
   }
 
   /**
-   * 匯出 CSV（包含法定申報期總表彙總列）
+   * 產生 CSV（包含法定申報期總表彙總列）
    */
-  exportCsv(rows: MediaRecord[], generalRate: number, specialRate: number): void {
+  buildCsv(rows: MediaRecord[], generalRate: number, specialRate: number): string {
     const header = [
       '序號','期別','字軌號碼','買受人統編','課稅別','特種代號','類型',
       '帳載金額','銷售額(B2B未稅/B2C含稅)','明細稅額','原始稅額欄'
@@ -242,11 +268,10 @@ export class MediaParserService {
       '',
     ];
 
-    const csv = [header, ...dataRows, [], totalRow].map(r => r.join(',')).join('\n');
-    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `媒體申報解析_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
+    return toCsv([header, ...dataRows, [], totalRow]);
+  }
+
+  exportCsv(rows: MediaRecord[], generalRate: number, specialRate: number): void {
+    downloadCsv(this.buildCsv(rows, generalRate, specialRate), `媒體申報解析_${localDateStamp()}.csv`);
   }
 }

@@ -9,7 +9,6 @@ import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatCardModule } from '@angular/material/card';
-import { MatOptionModule } from '@angular/material/core';
 import {
   UiSelectFieldComponent,
   UiTextareaFieldComponent,
@@ -19,6 +18,8 @@ import { CapturePanelComponent } from '../../../shared/components/capture-panel/
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatChipsModule } from '@angular/material/chips';
+import { toCsv, type CsvCell } from '../../../shared/utils/csv';
+import { downloadCsv, localDateStamp } from '../../../shared/utils/download';
 import { ToolLayoutComponent } from '../tool-layout.component';
 import {
   allocateUnspecifiedNet,
@@ -26,8 +27,10 @@ import {
   emptyProductSetting,
   formatPercentOffLabel,
   parseOrderLineItem,
+  settleItems,
   type CustomizationOption,
   type ProductSetting,
+  type SplitMethod,
 } from './uber-eats-settlement.logic';
 
 // ─── 資料模型 ───────────────────────────────────────────────────────────────
@@ -60,8 +63,6 @@ interface ParsedOrderSummary {
   jsonTotal: number;
 }
 
-type SplitMethod = 'proportional' | 'flat';
-
 // ─── Component ──────────────────────────────────────────────────────────────
 
 @Component({
@@ -73,7 +74,6 @@ type SplitMethod = 'proportional' | 'flat';
     MatButtonModule,
     MatIconModule,
     MatCardModule,
-    MatOptionModule,
     UiTextareaFieldComponent,
     UiTextFieldComponent,
     UiSelectFieldComponent,
@@ -184,10 +184,8 @@ type SplitMethod = 'proportional' | 'flat';
                   label="分攤方式"
                   [(ngModel)]="splitMethod"
                   (ngModelChange)="recalculate()"
-                >
-                  <mat-option value="proportional">按金額比例</mat-option>
-                  <mat-option value="flat">按人頭平攤</mat-option>
-                </ui-select-field>
+                  [options]="splitOptions"
+                />
               </div>
               <p class="config-hint">
                 雜費淨額 = Uber 實付 − 餐點小計（外送、服務費、外送折扣、會員獎勵加總後的結果，無法再拆）。
@@ -1049,6 +1047,10 @@ export class UberEatsSettlementComponent {
 
   globalDiscount = 0;
   deliveryFee = 0;
+  readonly splitOptions: { value: SplitMethod; label: string }[] = [
+    { value: 'proportional', label: '按金額比例' },
+    { value: 'flat', label: '按人頭平攤' },
+  ];
   splitMethod: SplitMethod = 'proportional';
 
   readonly netExtras = computed(() => {
@@ -1111,8 +1113,7 @@ export class UberEatsSettlementComponent {
 
     try {
       const data = JSON.parse(this.rawJson);
-      this.processData(data, append);
-      this.rawJson = '';
+      if (this.processData(data, append)) this.rawJson = '';
     } catch (e) {
       const err = e as Error;
       this.parseError.set('JSON 格式錯誤，可能包含隱形雜質。');
@@ -1157,7 +1158,8 @@ export class UberEatsSettlementComponent {
     return `${snippet}\n${' '.repeat(prefix.length)}^`;
   }
 
-  private processData(jsonData: unknown, append: boolean): void {
+  /** 回傳是否成功載入；失敗時保留原本的對帳資料。 */
+  private processData(jsonData: unknown, append: boolean): boolean {
     try {
       const data = jsonData as Record<string, unknown>;
       const orders = (data['data'] as Record<string, unknown>)?.['orders'] as unknown[];
@@ -1173,8 +1175,9 @@ export class UberEatsSettlementComponent {
         const order = orderData as Record<string, unknown>;
         const orderUUID = order['uuid'] as string || `uuid-${Date.now()}-${idx}`;
         
-        // 避免重複載入同一張訂單
-        if (this.parsedOrders().some(o => o.uuid === orderUUID)) return;
+        // 避免重複載入同一張訂單；全新解析會取代舊資料，只需比對本次內容
+        const loaded = append ? [...this.parsedOrders(), ...allNewOrderSummaries] : allNewOrderSummaries;
+        if (loaded.some(o => o.uuid === orderUUID)) return;
 
         const feedCards = (order['feedCards'] as Array<Record<string, unknown>>) || [];
         const summaryCard = feedCards.find(c => c['orderSummary']) as Record<string, unknown> | undefined;
@@ -1207,6 +1210,11 @@ export class UberEatsSettlementComponent {
         allNewItems.push(...parsed);
       });
 
+      if (allNewItems.length === 0) {
+        this.parseError.set(append ? '沒有新的訂單可加入（可能已載入過，或 JSON 內沒有品項）。' : '這份 JSON 裡沒有可對帳的訂單品項。');
+        return false;
+      }
+
       if (append) {
         this.parsedOrders.set([...this.parsedOrders(), ...allNewOrderSummaries]);
         const mergedItems = [...this.orderItems(), ...allNewItems];
@@ -1220,9 +1228,11 @@ export class UberEatsSettlementComponent {
       }
       this.applyUnspecifiedNetFromJson();
       this.recalculate();
+      return true;
     } catch (err) {
       console.error('Data Processing Error:', err);
       this.parseError.set('解析訂單內容時發生錯誤，請確認 JSON 結構符合預期。');
+      return false;
     }
   }
 
@@ -1299,88 +1309,14 @@ export class UberEatsSettlementComponent {
     this.globalDiscount = Math.max(0, Number(this.globalDiscount) || 0);
     this.deliveryFee = Math.max(0, Number(this.deliveryFee) || 0);
 
-    const fee = this.deliveryFee;
-    const discount = this.globalDiscount;
-
-    // 依自定義加價更新單杯底價與原始應付
-    items.forEach(item => {
-      const qty = item.quantity || 1;
-      const custom = Math.max(0, Number(item.customizationPrice) || 0);
-      item.customizationPrice = custom;
-      item.price = item.unitBasePrice * qty + custom;
-      item.originalPayable = Math.max(0, (item.unitBasePrice * qty - item.explicitDiscount) + custom);
+    const result = settleItems(items, {
+      settings: this.productSettings(),
+      deliveryFee: this.deliveryFee,
+      globalDiscount: this.globalDiscount,
+      splitMethod: this.splitMethod,
     });
-
-    // 按品項分組統計數量與最高底價，用於計算 BOGO
-    const titleGroups: Record<string, {
-      items: OrderItem[];
-      totalQty: number;
-      maxUnitBase: number;
-    }> = {};
-
-    items.forEach(item => {
-      const title = item.itemName;
-      if (!titleGroups[title]) {
-        titleGroups[title] = { items: [], totalQty: 0, maxUnitBase: item.unitBasePrice };
-      }
-      const g = titleGroups[title];
-      g.items.push(item);
-      g.totalQty += item.quantity;
-      if (item.unitBasePrice > g.maxUnitBase) {
-        g.maxUnitBase = item.unitBasePrice;
-      }
-    });
-
-    let globalBasePoolTotal = 0;
-
-    // 第一階段：計算 BOGO（含上限）與 Gift 折扣
-    const phase1Items = items.map(item => {
-      let itemBase = 0;
-      const setting = this.productSettings()[item.itemName] || emptyProductSetting();
-      const applyOverride = setting.source === 'manual';
-
-      if (applyOverride && setting.isBogo) {
-        const g = titleGroups[item.itemName];
-        const totalQty = g.totalQty;
-        
-        // 核心數學公式：免費杯數 = 總量的一半 (向下取整)，但不可超過設定之上限
-        let freeCups = Math.floor(totalQty / 2);
-        if (setting.bogoLimit !== null && setting.bogoLimit > 0) {
-          freeCups = Math.min(setting.bogoLimit, freeCups);
-        }
-        
-        const totalBogoDiscount = freeCups * g.maxUnitBase;
-        const buyerDiscount = totalQty > 0 ? (item.quantity / totalQty) * totalBogoDiscount : 0;
-        itemBase = item.price - buyerDiscount;
-      } else if (applyOverride && setting.isGift) {
-        itemBase = item.customizationPrice; // 贈品底價免除，僅付加料費
-      } else {
-        itemBase = item.originalPayable; // JSON 折後價（收據劃線後數字）
-      }
-
-      if (itemBase < 0) itemBase = 0;
-      globalBasePoolTotal += itemBase;
-      return { originalRef: item, computedItemBase: itemBase };
-    });
-
-    this.foodSubtotal.set(Math.round(globalBasePoolTotal * 100) / 100);
-
-    // 品項折扣已含在 computedItemBase；globalDiscount / deliveryFee 只分攤 JSON 沒拆的雜費淨額
-    const netAdjustment = fee - discount;
-
-    // 第二階段：分配全域淨調整額 (netAdjustment)
-    const updated = phase1Items.map(({ originalRef, computedItemBase }) => {
-      let share = 0;
-      if (this.splitMethod === 'proportional' && globalBasePoolTotal > 0) {
-        share = (computedItemBase / globalBasePoolTotal) * netAdjustment;
-      } else if (this.splitMethod === 'flat') {
-        share = netAdjustment / items.length;
-      }
-
-      return { ...originalRef, finalPayable: Math.max(0, computedItemBase + share) };
-    });
-
-    this.orderItems.set(updated);
+    this.foodSubtotal.set(result.foodSubtotal);
+    this.orderItems.set(result.items);
   }
 
   /** 將差距直接加入全單折扣/運費，使對帳總和與 Uber 實付吻合 */
@@ -1402,30 +1338,31 @@ export class UberEatsSettlementComponent {
     const stats = this.stats();
     // 每人小計
     const summary = this.buyerSummary();
-    let csv = '\uFEFF店家,訂購人,品項,加項,數量,原價,加項費,應付金額\n';
-    items.forEach(item => {
-      const addons = (item.customizations ?? [])
-        .map((addon) => addon.price > 0 ? `${addon.label} ${addon.price}` : addon.label)
-        .join('、')
-        .replace(/"/g, '""');
-      const itemName = item.itemName.replace(/"/g, '""');
-      csv += `${item.storeName},${item.buyer},"${itemName}","${addons}",${item.quantity},${item.price.toFixed(2)},${item.customizationPrice.toFixed(2)},${item.finalPayable.toFixed(2)}\n`;
-    });
-    csv += `\n對帳總和,,,,,,,${stats.checkSum.toFixed(2)}\n`;
-    csv += `Uber 實付,,,,,,,${stats.jsonTotal.toFixed(2)}\n`;
-    csv += `\n=== 每人小計 ===\n店家,姓名,件數,應付\n`;
-    summary.forEach(s => {
-      csv += `${s.storeName},${s.buyer},${s.itemCount},${s.total.toFixed(2)}\n`;
-    });
-    csv += `\n總計,,,${stats.checkSum.toFixed(2)}\n`;
-
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'UberEats_Settlement.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    const rows: CsvCell[][] = [
+      ['店家', '訂購人', '品項', '加項', '數量', '原價', '加項費', '應付金額'],
+      ...items.map((item) => [
+        item.storeName,
+        item.buyer,
+        item.itemName,
+        (item.customizations ?? [])
+          .map((addon) => (addon.price > 0 ? `${addon.label} ${addon.price}` : addon.label))
+          .join('、'),
+        item.quantity,
+        item.price.toFixed(2),
+        item.customizationPrice.toFixed(2),
+        item.finalPayable.toFixed(2),
+      ]),
+      [],
+      ['對帳總和', '', '', '', '', '', '', stats.checkSum.toFixed(2)],
+      ['Uber 實付', '', '', '', '', '', '', stats.jsonTotal.toFixed(2)],
+      [],
+      ['=== 每人小計 ==='],
+      ['店家', '姓名', '件數', '應付'],
+      ...summary.map((s) => [s.storeName, s.buyer, s.itemCount, s.total.toFixed(2)]),
+      [],
+      ['總計', '', '', stats.checkSum.toFixed(2)],
+    ];
+    downloadCsv(toCsv(rows), `UberEats_對帳_${localDateStamp()}.csv`);
     this.snackBar.open('CSV 已下載', '', { duration: 2000 });
   }
 

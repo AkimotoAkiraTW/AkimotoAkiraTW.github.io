@@ -1,4 +1,5 @@
 import {
+  allocateNetAdjustment,
   allocateUnspecifiedNet,
   detectProductSettings,
   expectedBogoPayable,
@@ -6,6 +7,7 @@ import {
   parseCustomizationOptions,
   parseOrderLineItem,
   resolveItemDiscount,
+  settleItems,
 } from './uber-eats-settlement.logic';
 
 describe('uber-eats-settlement.logic', () => {
@@ -130,5 +132,50 @@ describe('uber-eats-settlement.logic', () => {
   it('detects medium-cup BOGO as unit base plus all upgrades', () => {
     expect(expectedBogoPayable(45, 2, 20)).toBe(65);
     expect(matchPayRatio(96, 120)).toBe(0.8);
+  });
+});
+
+describe('settlement allocation', () => {
+  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+
+  it('splits flat fees per person, not per line item', () => {
+    const lines = [
+      { buyer: 'A', base: 50 }, { buyer: 'A', base: 30 }, { buyer: 'A', base: 20 },
+      { buyer: 'B', base: 100 },
+    ];
+    const result = allocateNetAdjustment(lines, 60, 'flat');
+    expect(sum(result.slice(0, 3))).toBeCloseTo(130);
+    expect(result[3]).toBeCloseTo(130);
+  });
+
+  it('passes on discount that a small order cannot absorb', () => {
+    const lines = [{ buyer: 'A', base: 10 }, { buyer: 'B', base: 100 }, { buyer: 'C', base: 100 }];
+    const result = allocateNetAdjustment(lines, -60, 'flat');
+    expect(result[0]).toBe(0);
+    expect(result[1]).toBeCloseTo(75);
+    expect(sum(result)).toBeCloseTo(150);
+  });
+
+  it('keeps fees when food is free and never goes below zero', () => {
+    const free = [{ buyer: 'A', base: 0 }, { buyer: 'B', base: 0 }];
+    expect(allocateNetAdjustment(free, 40, 'proportional')).toEqual([20, 20]);
+    for (const method of ['flat', 'proportional'] as const) {
+      expect(allocateNetAdjustment([{ buyer: 'A', base: 10 }, { buyer: 'B', base: 30 }], -100, method)).toEqual([0, 0]);
+    }
+    expect(allocateNetAdjustment([], 10, 'flat')).toEqual([]);
+  });
+
+  it('applies a capped manual BOGO across buyers without mutating input', () => {
+    const line = (buyer: string, quantity: number) =>
+      parseOrderLineItem({ title: '拿鐵', quantity, price: `$${quantity * 100}`, subtitle: '' }, 'S', buyer);
+    const items = [line('A', 3), line('B', 1)];
+    const before = JSON.stringify(items);
+    const setting = { isBogo: true, isGift: false, bogoLimit: 1, source: 'manual' as const, percentOff: null };
+    const result = settleItems(items, {
+      settings: { 拿鐵: setting }, deliveryFee: 0, globalDiscount: 0, splitMethod: 'proportional',
+    });
+    expect(result.foodSubtotal).toBe(300);
+    expect(result.items.map((item) => item.finalPayable)).toEqual([225, 75]);
+    expect(JSON.stringify(items)).toBe(before);
   });
 });

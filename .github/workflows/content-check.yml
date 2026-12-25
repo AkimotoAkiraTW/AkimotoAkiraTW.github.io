@@ -20,3 +20,20 @@ jobs:
       # sync / validate 僅使用 Node 內建模組，無需 npm ci
       - name: Sync and validate content
         run: npm run content
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests
+        run: npm test

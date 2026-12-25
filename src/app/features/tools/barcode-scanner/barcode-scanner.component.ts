@@ -15,6 +15,7 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { UiTextFieldComponent } from '../../../shared/components/form-primitives';
+import { STORAGE_KEYS } from '../../../core/config/storage-keys';
 import { ToolLayoutComponent } from '../tool-layout.component';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -34,7 +35,7 @@ interface CameraDevice {
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
-const STORAGE_KEY = 'barcode-scanner-records';
+const STORAGE_KEY = STORAGE_KEYS.scanRecords;
 const COOLDOWN_MS_DEFAULT = 2000;
 const HTML5QR_CDN = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
 
@@ -289,11 +290,12 @@ const HTML5QR_CDN = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
               <ui-text-field
                 class="full-width search-field"
                 label="搜尋條碼"
-                [(ngModel)]="searchQuery"
+                [ngModel]="searchQuery()"
+                (ngModelChange)="searchQuery.set($event ?? '')"
                 placeholder="輸入關鍵字過濾..."
               />
-              @if (searchQuery) {
-                <button mat-icon-button type="button" class="search-clear" (click)="searchQuery = ''" aria-label="清除搜尋">
+              @if (searchQuery()) {
+                <button mat-icon-button type="button" class="search-clear" (click)="searchQuery.set('')" aria-label="清除搜尋">
                   <mat-icon>close</mat-icon>
                 </button>
               }
@@ -311,7 +313,7 @@ const HTML5QR_CDN = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
             } @else if (filteredRecords().length === 0) {
               <div class="empty-records">
                 <mat-icon>search_off</mat-icon>
-                <p>無符合「{{ searchQuery }}」的紀錄</p>
+                <p>無符合「{{ searchQuery() }}」的紀錄</p>
               </div>
             } @else {
               <!-- Column Headers -->
@@ -972,7 +974,7 @@ export class BarcodeScannerComponent implements OnDestroy {
   // ── Non-signal state ──────────────────────────────────────────────────────
   manualBarcode = '';
   manualQty = 1;
-  searchQuery = '';
+  searchQuery = signal('');
   showSettings = false;
   dialogQty = 1;
   beepEnabled = true;
@@ -998,7 +1000,7 @@ export class BarcodeScannerComponent implements OnDestroy {
   ];
 
   filteredRecords = computed(() => {
-    const q = this.searchQuery.trim().toLowerCase();
+    const q = this.searchQuery().trim().toLowerCase();
     if (!q) return this.records();
     return this.records().filter(r => r.barcode.toLowerCase().includes(q));
   });
@@ -1022,7 +1024,8 @@ export class BarcodeScannerComponent implements OnDestroy {
   constructor() {
     afterNextRender(() => {
       this.loadRecordsFromStorage();
-      this.loadHtml5QrCode();
+      // 預先載入；失敗時（離線）留待開啟鏡頭時重試並顯示錯誤
+      this.loadHtml5QrCode().catch(() => undefined);
       this.initAudioContext();
     });
   }

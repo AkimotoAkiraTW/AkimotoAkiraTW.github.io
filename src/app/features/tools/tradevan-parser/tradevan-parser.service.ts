@@ -1,4 +1,6 @@
 import { Injectable } from '@angular/core';
+import { parseCsv, toCsv } from '../../../shared/utils/csv';
+import { downloadCsv, localDateStamp } from '../../../shared/utils/download';
 
 // ─── 資料模型 ─────────────────────────────────────────────────────────────────
 
@@ -41,6 +43,37 @@ export interface TradevanStats {
   totalTax: number;
 }
 
+export interface TradevanParseResult {
+  records: TradevanRecord[];
+  /** 不符合發票格式而未納入的行數（不含標題列） */
+  skipped: number;
+}
+
+/** 去除空白與 Excel 的 ="..." 文字包裝 */
+function cleanCell(value: string | undefined): string {
+  return (value ?? '').trim().replace(/^="(.*)"$/, '$1').trim();
+}
+
+/** 解析金額，接受千分位與貨幣符號；空白為 0，無法辨識時回傳 null */
+function parseAmount(value: string | undefined): number | null {
+  const text = cleanCell(value).replace(/[,$\s]/g, '');
+  if (!text) return 0;
+  const amount = Number(text);
+  return Number.isFinite(amount) ? Math.round(amount) : null;
+}
+
+/** 找出重複出現的有效發票號碼（例如同一份檔案上傳兩次） */
+export function findDuplicateInvoices(rows: readonly TradevanRecord[]): string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const row of rows) {
+    if (row.isVoid) continue;
+    if (seen.has(row.invNo)) duplicates.add(row.invNo);
+    seen.add(row.invNo);
+  }
+  return [...duplicates];
+}
+
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 @Injectable({ providedIn: 'root' })
@@ -51,49 +84,46 @@ export class TradevanParserService {
    * 欄位: 發票號碼, 發票日期, 單位代碼, 買受人統編, 買受人名稱,
    *       應稅金額, 零稅金額, 免稅金額, 稅額, 合計
    */
-  parseCSV(text: string): TradevanRecord[] {
-    const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+  parseCSV(text: string): TradevanParseResult {
     const records: TradevanRecord[] = [];
+    let skipped = 0;
 
-    for (const line of lines) {
-      const cols = line.split(',');
-      if (cols.length < 10) continue;
+    for (const cols of parseCsv(text)) {
+      const rawInvNo = cleanCell(cols[0]);
+      if (rawInvNo.includes('發票號碼')) continue;
 
-      let invNo = cols[0].trim();
-      // 僅接受發票號碼格式（允許 * 開頭代表作廢）
-      if (!/^\*?[A-Z0-9]{10}$/i.test(invNo)) continue;
-
-      const isVoid = invNo.startsWith('*');
-      if (isVoid) invNo = invNo.substring(1);
-
-      const date      = cols[1].trim();
-      const unit      = cols[2].trim();
-      const buyerId   = cols[3].trim();
-      const buyerName = cols[4].trim();
-
-      const taxableAmt = parseInt(cols[5]) || 0;
-      const zeroTaxAmt = parseInt(cols[6]) || 0;
-      const exemptAmt  = parseInt(cols[7]) || 0;
-      let   taxAmt     = parseInt(cols[8]) || 0;
-      const totalAmt   = parseInt(cols[9]) || 0;
-
-      // 自然人：統編 0000000000 或空白
-      const isB2C = (buyerId === '0000000000' || buyerId === '');
-
-      // B2C 應稅：依第 32 條，定價即含稅，不逐筆拆稅額
-      const origTaxableAmt = taxableAmt;
-      if (!isVoid && isB2C && taxableAmt > 0) {
-        taxAmt = 0; // 整期彙總後逆算，不逐筆拆分
+      const amounts = cols.slice(5, 10).map(parseAmount);
+      // 僅接受發票號碼格式（允許 * 開頭代表作廢）；金額壞掉的列寧可回報也不當成 0
+      const isVoid = rawInvNo.startsWith('*');
+      if (
+        cols.length < 10 ||
+        !/^\*?[A-Z0-9]{10}$/i.test(rawInvNo) ||
+        (!isVoid && amounts.includes(null))
+      ) {
+        skipped++;
+        continue;
       }
+      const [taxableAmt, zeroTaxAmt, exemptAmt, rawTaxAmt, totalAmt] = amounts.map((amount) => amount ?? 0);
+
+      const buyerId = cleanCell(cols[3]);
+      // 自然人：統編全為 0 或空白
+      const isB2C = /^0*$/.test(buyerId);
+      // B2C 應稅：依第 32 條，定價即含稅，不逐筆拆稅額，整期彙總後逆算
+      const taxAmt = !isVoid && isB2C && taxableAmt > 0 ? 0 : rawTaxAmt;
 
       records.push({
-        invNo, isVoid, date, unit, buyerId, buyerName,
+        invNo: rawInvNo.replace('*', ''),
+        isVoid,
+        date: cleanCell(cols[1]),
+        unit: cleanCell(cols[2]),
+        buyerId,
+        buyerName: cleanCell(cols[4]),
         taxableAmt, zeroTaxAmt, exemptAmt, taxAmt, totalAmt,
-        isB2C, origTaxableAmt,
+        isB2C, origTaxableAmt: taxableAmt,
       });
     }
 
-    return records;
+    return { records, skipped };
   }
 
   /**
@@ -134,9 +164,9 @@ export class TradevanParserService {
   }
 
   /**
-   * 匯出 CSV（含法定申報期總表彙總列）
+   * 產生 CSV（含法定申報期總表彙總列）
    */
-  exportCsv(rows: TradevanRecord[], generalRate: number): void {
+  buildCsv(rows: TradevanRecord[], generalRate: number): string {
     const header = [
       '狀態','發票號碼','發票日期','單位代碼','買受人統編','買受人名稱',
       '銷售額(B2B未稅/B2C含稅)','零稅銷售金額','免稅銷售金額','明細稅額','合計(參考)'
@@ -149,29 +179,17 @@ export class TradevanParserService {
       r.totalAmt,
     ]);
 
-    const validRows = rows.filter(r => !r.isVoid);
-    const b2cRows   = validRows.filter(r => r.isB2C);
-    const b2bRows   = validRows.filter(r => !r.isB2C);
-    const b2cGross    = b2cRows.reduce((s, r) => s + r.origTaxableAmt, 0);
-    const b2cSalesAgg = Math.round(b2cGross / (1 + generalRate));
-    const b2cTaxAgg   = b2cGross - b2cSalesAgg;
-    const b2bSales    = b2bRows.reduce((s, r) => s + r.taxableAmt, 0);
-    const b2bTax      = b2bRows.reduce((s, r) => s + r.taxAmt, 0);
-    const zeroTaxAmt  = validRows.reduce((s, r) => s + r.zeroTaxAmt, 0);
-    const exemptAmt   = validRows.reduce((s, r) => s + r.exemptAmt, 0);
-
+    const s = this.calcStats(rows, generalRate);
     const totalRow = [
       '','','','','','【法定申報期總表】',
-      b2cSalesAgg + b2bSales, zeroTaxAmt, exemptAmt,
-      b2cTaxAgg + b2bTax,
-      b2cGross + b2bSales + b2bTax + zeroTaxAmt + exemptAmt,
+      s.taxSalesTotal, s.zeroSales, s.exSales, s.totalTax,
+      s.taxGrossTotal + s.zeroSales + s.exSales,
     ];
 
-    const csv = [header, ...dataRows, [], totalRow].map(r => r.join(',')).join('\n');
-    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `關貿發票解析_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
+    return toCsv([header, ...dataRows, [], totalRow]);
+  }
+
+  exportCsv(rows: TradevanRecord[], generalRate: number): void {
+    downloadCsv(this.buildCsv(rows, generalRate), `關貿發票解析_${localDateStamp()}.csv`);
   }
 }

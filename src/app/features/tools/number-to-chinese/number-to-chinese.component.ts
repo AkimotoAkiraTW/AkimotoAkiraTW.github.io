@@ -8,6 +8,7 @@ import { Clipboard } from '@angular/cdk/clipboard';
 import { inject } from '@angular/core';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { ToolLayoutComponent } from '../tool-layout.component';
+import { formatAmount, sanitizeAmount, toChineseAmount } from './number-to-chinese.logic';
 
 @Component({
   selector: 'app-number-to-chinese',
@@ -189,55 +190,14 @@ import { ToolLayoutComponent } from '../tool-layout.component';
 export class NumberToChineseComponent {
   inputNumber = signal<string>('');
   
-  /** 自動計算中文結果 */
-  chineseResult = computed(() => {
-    const val = this.inputNumber();
-    if (!val || val === '-') return '';
-    return this.convertToChinese(val);
-  });
+  readonly chineseResult = computed(() => toChineseAmount(this.inputNumber()));
+  readonly formattedInput = computed(() => formatAmount(this.inputNumber()));
 
-  /** 千分位格式化預覽 */
-  formattedInput = computed(() => {
-    const val = this.inputNumber();
-    if (!val || val === '-') return '';
-    
-    const parts = val.split('.');
-    let intPart = parts[0];
-    const isNegative = intPart.startsWith('-');
-    if (isNegative) intPart = intPart.substring(1);
-    
-    // 加入千分位逗號
-    intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-    if (isNegative) intPart = '-' + intPart;
-    
-    return parts.length > 1 ? `${intPart}.${parts[1]}` : intPart;
-  });
-  
   private clipboard = inject(Clipboard);
   private snackBar = inject(MatSnackBar);
 
-  /** 處理輸入攔截與限制 */
   handleInput(value: string | number | null) {
-    let clean = String(value ?? '').replace(/[^0-9.-]/g, '');
-    const isNegative = clean.startsWith('-');
-    clean = clean.replace(/-/g, '');
-    if (isNegative) clean = '-' + clean;
-    
-    const parts = clean.split('.');
-    if (parts.length > 2) {
-      clean = parts[0] + '.' + parts.slice(1).join('');
-    }
-
-    const intPartStr = parts[0].replace('-', '');
-    const prefix = isNegative ? '-' : '';
-    if (intPartStr.length > 15) {
-      parts[0] = prefix + intPartStr.slice(0, 15);
-      clean = parts[1] !== undefined ? parts[0] + '.' + parts[1] : parts[0];
-    }
-    if (parts[1] && parts[1].length > 2) {
-      clean = parts[0] + '.' + parts[1].slice(0, 2);
-    }
-    this.inputNumber.set(clean);
+    this.inputNumber.set(sanitizeAmount(value));
   }
 
   copyResult() {
@@ -246,74 +206,5 @@ export class NumberToChineseComponent {
       this.clipboard.copy(result);
       this.snackBar.open('已複製到剪貼簿', '確定', { duration: 2000 });
     }
-  }
-
-  private convertToChinese(numStr: string): string {
-    if (!numStr || isNaN(Number(numStr))) return '';
-    const isNegative = numStr.startsWith('-');
-    const parts = numStr.split('.');
-    let integerStr = parts[0].replace(/^-/, '');
-    const decimalStr = parts[1] || '';
-    const digits = ['零', '壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖'];
-    const units = ['', '拾', '佰', '仟'];
-    const bigUnits = ['', '萬', '億', '兆', '京'];
-    let result = '';
-
-    if (integerStr === '0' || integerStr === '') {
-      result = '零元';
-    } else {
-      let segmentResult = '';
-      let zeroCount = 0;
-      for (let i = 0; i < integerStr.length; i++) {
-        const p = integerStr.length - 1 - i;
-        const d = parseInt(integerStr[i]);
-        const unitIdx = p % 4;
-        const bigUnitIdx = Math.floor(p / 4);
-        if (d === 0) {
-          zeroCount++;
-        } else {
-          if (zeroCount > 0) segmentResult += '零';
-          zeroCount = 0;
-          segmentResult += digits[d] + units[unitIdx];
-        }
-        if (unitIdx === 0 && bigUnitIdx >= 0) {
-          if (segmentResult !== '' || bigUnitIdx === 0) {
-            const currentBigUnit = bigUnits[bigUnitIdx];
-            if (!segmentResult.endsWith('零')) {
-               result += segmentResult + currentBigUnit;
-            } else {
-               result += segmentResult.slice(0, -1) + currentBigUnit;
-            }
-            segmentResult = '';
-            zeroCount = 0;
-          }
-        }
-      }
-      result += '元';
-    }
-
-    let decimalResult = '';
-    const fractionUnits = ['角', '分'];
-    for (let i = 0; i < 2; i++) {
-      const d = parseInt(decimalStr[i]);
-      if (d > 0) decimalResult += digits[d] + fractionUnits[i];
-    }
-    if (decimalResult === '') result += '整';
-    else result += decimalResult;
-
-    let finalResult = result
-      .replace(/^零元/, '零元')
-      .replace(/零+元/, '元')
-      .replace(/零+萬/, '萬')
-      .replace(/零+億/, '億')
-      .replace(/億萬/, '億')
-      .replace(/零+/g, '零')
-      .replace(/零元/, '元')
-      .replace(/元$/, '元整');
-
-    if (isNegative && finalResult !== '零元整' && finalResult !== '') {
-      finalResult = '負' + finalResult;
-    }
-    return finalResult;
   }
 }

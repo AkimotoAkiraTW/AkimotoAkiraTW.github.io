@@ -68,7 +68,7 @@ export class QueryBuilder<T extends BaseEntity> {
     const tableIndexes = this.table.schema.indexes.map(idx => idx.name);
     
     // Tier 1: Try applying native Dexie index scan for the first matching where clause (excluding booleans as IndexedDB keys cannot be boolean type)
-    const indexableOp = this.whereOps.find(op => (tableIndexes.includes(op.field) || op.field === 'id') && typeof op.value !== 'boolean');
+    const indexableOp = this.whereOps.find(op => (tableIndexes.includes(op.field) || op.field === 'id') && typeof op.value !== 'boolean' && op.value !== null && op.value !== undefined);
     
     if (indexableOp) {
       const field = indexableOp.field;
@@ -122,7 +122,8 @@ export class QueryBuilder<T extends BaseEntity> {
     
     // Add where operators not natively resolved
     this.whereOps.forEach(op => {
-      if (dexieWhereApplied && op.field === indexUsed) return; // Already solved by Tier 1
+      // Only the op resolved by the index is done; other ops on the same field still apply
+      if (dexieWhereApplied && op === indexableOp) return;
       
       activeFilters.push(item => {
         const val = (item as any)[op.field];
