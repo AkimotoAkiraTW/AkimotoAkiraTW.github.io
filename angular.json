@@ -45,6 +45,14 @@
             "production": { "buildTarget": "kc-toolkit:build:production" }
           },
           "defaultConfiguration": "development"
+        },
+        "test": {
+          "builder": "@angular/build:karma",
+          "options": {
+            "tsConfig": "tsconfig.spec.json",
+            "karmaConfig": "karma.conf.cjs",
+            "watch": false
+          }
         }
       },
       "prefix": "app",

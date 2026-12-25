@@ -4,17 +4,23 @@ import {
   inject,
   DestroyRef,
   ChangeDetectionStrategy,
-  NgZone,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatCardModule } from '@angular/material/card';
 import { UiTextFieldComponent } from '../../../shared/components/form-primitives';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { interval, Subscription } from 'rxjs';
+import { STORAGE_KEYS } from '../../../core/config/storage-keys';
+import { readJson, writeJson } from '../../../shared/utils/storage';
 import { ToolLayoutComponent } from '../tool-layout.component';
+import {
+  DEFAULT_FREQUENCY_MS,
+  normalizeEndpointUrl,
+  normalizeFrequency,
+  parseStoredEndpoints,
+  type EndpointConfig,
+} from './connection-checker.logic';
 
 // ─── 資料模型 ────────────────────────────────────────────────────────────────
 
@@ -26,15 +32,17 @@ interface LogEntry {
   type: 'info' | 'success' | 'error';
 }
 
-interface EndpointCard {
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_LOGS = 100;
+
+interface EndpointCard extends EndpointConfig {
   id: number;
-  url: string;
-  frequencyMs: number;
   isRunning: boolean;
   isFailing: boolean;
   status: StatusLight;
   logs: LogEntry[];
-  subscription: Subscription | null;
+  /** 設定錯誤訊息，顯示在卡片內 */
+  error: string;
 }
 
 // ─── Component ───────────────────────────────────────────────────────────────
@@ -102,7 +110,8 @@ interface EndpointCard {
               <ui-text-field
                 class="full-width"
                 label="Target URL"
-                [(ngModel)]="card.url"
+                [ngModel]="card.url"
+                (ngModelChange)="updateConfig(card.id, { url: $event ?? '' })"
                 placeholder="https://example.com/"
               />
 
@@ -110,8 +119,13 @@ interface EndpointCard {
                 class="freq-field"
                 label="頻率 (ms)"
                 type="number"
-                [(ngModel)]="card.frequencyMs"
+                [ngModel]="card.frequencyMs"
+                (ngModelChange)="updateConfig(card.id, { frequencyMs: $event })"
               />
+
+              @if (card.error) {
+                <p class="config-error" role="alert">{{ card.error }}</p>
+              }
 
               <div class="endpoint-actions">
                 <button
@@ -151,6 +165,8 @@ interface EndpointCard {
     </app-tool-layout>
   `,
   styles: [`
+    .config-error { margin: 0 0 12px; color: var(--state-danger); }
+
     .tool-actions-bar {
       display: flex;
       justify-content: flex-end;
@@ -307,161 +323,153 @@ interface EndpointCard {
   `],
 })
 export class ConnectionCheckerComponent {
-  private destroyRef = inject(DestroyRef);
-  private zone = inject(NgZone);
-
   private idCounter = 0;
-  cards = signal<EndpointCard[]>([]);
+  /** 每張執行中卡片的計時器與進行中請求；停止時一併中止 */
+  private readonly runs = new Map<number, { timer: ReturnType<typeof setInterval>; request?: AbortController }>();
+
+  readonly cards = signal<EndpointCard[]>(
+    parseStoredEndpoints(readJson(STORAGE_KEYS.endpoints)).map(config => this.createCard(config)),
+  );
 
   constructor() {
-    // 請求 Notification 權限（一次即可）
-    if (
-      typeof Notification !== 'undefined' &&
-      Notification.permission !== 'granted' &&
-      Notification.permission !== 'denied'
-    ) {
-      Notification.requestPermission();
-    }
+    inject(DestroyRef).onDestroy(() => [...this.runs.keys()].forEach(id => this.stopRun(id)));
   }
 
   // ─── 卡片管理 ─────────────────────────────────────────────────────────────
 
   addCard(): void {
-    const newCard: EndpointCard = {
-      id: ++this.idCounter,
-      url: '',
-      frequencyMs: 500,
-      isRunning: false,
-      isFailing: false,
-      status: 'idle',
-      logs: [{ time: this.now(), message: 'Set up ready.', type: 'info' }],
-      subscription: null,
-    };
-    this.cards.update(list => [...list, newCard]);
+    this.cards.update(list => [...list, this.createCard({ url: '', frequencyMs: DEFAULT_FREQUENCY_MS })]);
+    this.persist();
   }
 
   removeCard(id: number): void {
-    this.cards.update(list => {
-      const card = list.find(c => c.id === id);
-      if (card?.subscription) card.subscription.unsubscribe();
-      return list.filter(c => c.id !== id);
-    });
+    this.stopRun(id);
+    this.cards.update(list => list.filter(c => c.id !== id));
+    this.persist();
+  }
+
+  updateConfig(id: number, changes: Partial<EndpointConfig>): void {
+    this.patchCard(id, () => ({ ...changes, error: '' }));
+    this.persist();
+  }
+
+  private createCard(config: EndpointConfig): EndpointCard {
+    return {
+      ...config,
+      id: ++this.idCounter,
+      isRunning: false,
+      isFailing: false,
+      status: 'idle',
+      error: '',
+      logs: [this.log('Set up ready.', 'info')],
+    };
+  }
+
+  private patchCard(id: number, change: (card: EndpointCard) => Partial<EndpointCard>): void {
+    this.cards.update(list => list.map(card => (card.id === id ? { ...card, ...change(card) } : card)));
+  }
+
+  private persist(): void {
+    writeJson(STORAGE_KEYS.endpoints, this.cards().map(({ url, frequencyMs }) => ({ url, frequencyMs })));
   }
 
   // ─── 監控切換 ─────────────────────────────────────────────────────────────
 
   toggleCard(id: number): void {
-    this.cards.update(list =>
-      list.map(card => {
-        if (card.id !== id) return card;
+    const card = this.cards().find(c => c.id === id);
+    if (!card) return;
 
-        if (card.isRunning) {
-          // 停止
-          card.subscription?.unsubscribe();
-          return {
-            ...card,
-            isRunning: false,
-            isFailing: false,
-            status: 'idle' as StatusLight,
-            subscription: null,
-            logs: [...card.logs, { time: this.now(), message: 'Monitoring stopped.', type: 'info' as const }],
-          };
-        }
+    if (card.isRunning) {
+      this.stopRun(id);
+      this.patchCard(id, c => ({
+        isRunning: false,
+        isFailing: false,
+        status: 'idle',
+        logs: this.appendLog(c.logs, 'Monitoring stopped.', 'info'),
+      }));
+      return;
+    }
 
-        // 開始
-        if (!card.url.trim()) {
-          alert('Please enter a valid URL.');
-          return card;
-        }
+    const target = normalizeEndpointUrl(card.url);
+    if (!target.ok) {
+      this.patchCard(id, () => ({ error: target.error }));
+      return;
+    }
 
-        const freq = Math.max(50, card.frequencyMs || 500);
-        const updatedCard: EndpointCard = {
-          ...card,
-          isRunning: true,
-          status: 'checking',
-          frequencyMs: freq,
-          logs: [...card.logs, {
-            time: this.now(),
-            message: `Monitoring started... (Every ${freq}ms)`,
-            type: 'info' as const,
-          }],
-        };
+    this.requestNotificationPermission();
+    const frequencyMs = normalizeFrequency(card.frequencyMs);
+    this.patchCard(id, c => ({
+      url: target.url,
+      frequencyMs,
+      error: '',
+      isRunning: true,
+      status: 'checking',
+      logs: this.appendLog(c.logs, `Monitoring started... (Every ${frequencyMs}ms)`, 'info'),
+    }));
+    this.persist();
+    this.runs.set(id, { timer: setInterval(() => void this.performCheck(id, target.url), frequencyMs) });
+    void this.performCheck(id, target.url);
+  }
 
-        // 使用 RxJS interval + takeUntilDestroyed 自動清理
-        const sub = interval(freq)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe(() => {
-            this.performCheck(id, updatedCard.url);
-          });
-
-        // 立即執行一次
-        this.performCheck(id, updatedCard.url);
-
-        return { ...updatedCard, subscription: sub };
-      })
-    );
+  private stopRun(id: number): void {
+    const run = this.runs.get(id);
+    if (!run) return;
+    this.runs.delete(id);
+    clearInterval(run.timer);
+    run.request?.abort();
   }
 
   // ─── 連線檢查 ─────────────────────────────────────────────────────────────
 
-  private performCheck(id: number, url: string): void {
-    fetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-cache' })
-      .then(response => {
-        // no-cors 回傳 opaque（type === 'opaque'，status === 0），視為成功
-        if (response.ok || response.type === 'opaque') {
-          this.zone.run(() => {
-            this.cards.update(list =>
-              list.map(card => {
-                if (card.id !== id) return card;
-                const wasFailng = card.isFailing;
-                const newLog: LogEntry = wasFailng
-                  ? { time: this.now(), message: 'Connection recovered.', type: 'success' }
-                  : { time: this.now(), message: 'Connection OK', type: 'success' };
+  private async performCheck(id: number, url: string): Promise<void> {
+    const run = this.runs.get(id);
+    // 上一次還沒回應就略過，避免慢速端點堆積請求
+    if (!run || run.request) return;
 
-                if (wasFailng) this.sendNotification('✅ Connection Recovered', `Successfully reconnected to ${url}`);
+    const request = new AbortController();
+    run.request = request;
+    const timeout = setTimeout(() => request.abort(), REQUEST_TIMEOUT_MS);
+    let ok = false;
+    let failure = 'Connection failed!';
+    try {
+      const response = await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: request.signal });
+      // no-cors 回傳 opaque（status 0）讀不到狀態碼，能連上即視為成功
+      ok = response.ok || response.type === 'opaque';
+      if (!ok) failure = `Connection failed! (HTTP ${response.status})`;
+    } catch {
+      if (request.signal.aborted) failure = `Connection timed out (${REQUEST_TIMEOUT_MS / 1000}s)`;
+    } finally {
+      clearTimeout(timeout);
+      run.request = undefined;
+    }
 
-                return {
-                  ...card,
-                  status: 'success' as StatusLight,
-                  isFailing: false,
-                  logs: this.trimLogs([...card.logs, newLog]),
-                };
-              })
-            );
-          });
-        }
-      })
-      .catch(() => {
-        this.zone.run(() => {
-          this.cards.update(list =>
-            list.map(card => {
-              if (card.id !== id) return card;
-              const newLog: LogEntry = { time: this.now(), message: 'Connection failed!', type: 'error' };
-              if (!card.isFailing) {
-                this.sendNotification('❌ Connection Failed', `Unable to connect to ${url}`);
-              }
-              return {
-                ...card,
-                status: 'error' as StatusLight,
-                isFailing: true,
-                logs: this.trimLogs([...card.logs, newLog]),
-              };
-            })
-          );
-        });
-      });
+    // 等待期間已停止或重新啟動，結果作廢
+    if (this.runs.get(id) !== run) return;
+
+    const wasFailing = this.cards().find(c => c.id === id)?.isFailing ?? false;
+    const message = ok ? (wasFailing ? 'Connection recovered.' : 'Connection OK') : failure;
+    this.patchCard(id, c => ({
+      status: ok ? 'success' : 'error',
+      isFailing: !ok,
+      logs: this.appendLog(c.logs, message, ok ? 'success' : 'error'),
+    }));
+
+    if (ok && wasFailing) this.sendNotification('✅ Connection Recovered', `Successfully reconnected to ${url}`);
+    if (!ok && !wasFailing) this.sendNotification('❌ Connection Failed', `Unable to connect to ${url}`);
   }
 
   // ─── 日誌管理 ─────────────────────────────────────────────────────────────
 
   clearLog(id: number): void {
-    this.cards.update(list =>
-      list.map(card => (card.id === id ? { ...card, logs: [] } : card))
-    );
+    this.patchCard(id, () => ({ logs: [] }));
   }
 
-  private trimLogs(logs: LogEntry[]): LogEntry[] {
-    return logs.length > 100 ? logs.slice(logs.length - 100) : logs;
+  private log(message: string, type: LogEntry['type']): LogEntry {
+    return { time: this.now(), message, type };
+  }
+
+  private appendLog(logs: LogEntry[], message: string, type: LogEntry['type']): LogEntry[] {
+    return [...logs, this.log(message, type)].slice(-MAX_LOGS);
   }
 
   // ─── 工具方法 ─────────────────────────────────────────────────────────────
@@ -481,6 +489,13 @@ export class ConnectionCheckerComponent {
     return [d.getHours(), d.getMinutes(), d.getSeconds()]
       .map(n => String(n).padStart(2, '0'))
       .join(':');
+  }
+
+  /** 必須由使用者操作觸發，Safari／Firefox 會直接擋掉載入時的請求 */
+  private requestNotificationPermission(): void {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      void Notification.requestPermission();
+    }
   }
 
   private sendNotification(title: string, body: string): void {

@@ -10,7 +10,6 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
-import { MatOptionModule } from '@angular/material/core';
 import { PartnerFormValue, PartnerType } from './partner.model';
 import { CategoryService } from './category.service';
 import { emptyEnterprise, emptyIndividual } from './partner-normalize';
@@ -23,13 +22,19 @@ import {
   UiTextareaFieldComponent,
 } from '../../../shared/components/form-primitives';
 
+function toCategoryOptions(categories: readonly { id?: string; name: string }[]) {
+  return [
+    { value: '', label: '未分類' },
+    ...categories.map((category) => ({ value: category.id, label: category.name })),
+  ];
+}
+
 @Component({
   selector: 'app-partner-basic-info',
   standalone: true,
   imports: [
     FormsModule,
     MatIconModule,
-    MatOptionModule,
     UiTextFieldComponent,
     UiSelectFieldComponent,
     UiTextareaFieldComponent,
@@ -80,12 +85,7 @@ import {
               [field]="form().customer.customerCode"
               placeholder="例：C-001"
             />
-            <ui-select-field label="客戶分類" [field]="form().customer.categoryId">
-              <mat-option value="">未分類</mat-option>
-              @for (c of categoryService.customerCategories(); track c.id) {
-                <mat-option [value]="c.id">{{ c.name }}</mat-option>
-              }
-            </ui-select-field>
+            <ui-select-field label="客戶分類" [field]="form().customer.categoryId" [options]="customerCategoryOptions()" />
             <ui-text-field
               label="結帳日（1–31，選填）"
               type="number"
@@ -189,12 +189,7 @@ import {
               [field]="form().supplier.supplierCode"
               placeholder="例：S-001"
             />
-            <ui-select-field label="供應商分類" [field]="form().supplier.categoryId">
-              <mat-option value="">未分類</mat-option>
-              @for (c of categoryService.supplierCategories(); track c.id) {
-                <mat-option [value]="c.id">{{ c.name }}</mat-option>
-              }
-            </ui-select-field>
+            <ui-select-field label="供應商分類" [field]="form().supplier.categoryId" [options]="supplierCategoryOptions()" />
             <ui-text-field
               class="col-span-2"
               label="主要產品 / 服務（逗號分隔）"
@@ -313,9 +308,12 @@ export class PartnerBasicInfoComponent {
   form = input.required<any>();
   modelSignal = input.required<any>();
 
-  readonly categoryService = inject(CategoryService);
+  private readonly categoryService = inject(CategoryService);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly injector = inject(Injector);
+
+  readonly customerCategoryOptions = computed(() => toCategoryOptions(this.categoryService.customerCategories()));
+  readonly supplierCategoryOptions = computed(() => toCategoryOptions(this.categoryService.supplierCategories()));
 
   readonly isIndividual = computed(() => this.modelSignal()().partnerType === 'individual');
   readonly isEnterprise = computed(() => this.modelSignal()().partnerType === 'enterprise');

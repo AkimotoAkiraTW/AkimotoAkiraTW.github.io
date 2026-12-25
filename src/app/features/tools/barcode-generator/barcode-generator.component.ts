@@ -8,7 +8,6 @@ import {
   afterNextRender,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { MatOptionModule } from '@angular/material/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import {
@@ -65,7 +64,6 @@ interface SmsData {
   standalone: true,
   imports: [
     FormsModule,
-    MatOptionModule,
     UiTextFieldComponent,
     UiTextareaFieldComponent,
     UiSelectFieldComponent,
@@ -163,11 +161,8 @@ interface SmsData {
                     label="加密類型"
                     [(ngModel)]="wifi.encryption"
                     (ngModelChange)="scheduleRender()"
-                  >
-                    <mat-option value="WPA">WPA/WPA2</mat-option>
-                    <mat-option value="WEP">WEP</mat-option>
-                    <mat-option value="nopass">無密碼</mat-option>
-                  </ui-select-field>
+                    [options]="encryptionOptions"
+                  />
                   <label class="checkbox-label">
                     <input type="checkbox" [(ngModel)]="wifi.hidden" (ngModelChange)="scheduleRender()">
                     <span>隱藏 Wi-Fi 網路</span>
@@ -313,11 +308,8 @@ interface SmsData {
                       label="漸層方向"
                       [(ngModel)]="gradientDir"
                       (ngModelChange)="scheduleRender()"
-                    >
-                      <mat-option value="to-bottom">由上而下</mat-option>
-                      <mat-option value="to-right">由左而右</mat-option>
-                      <mat-option value="diagonal">對角線</mat-option>
-                    </ui-select-field>
+                      [options]="gradientOptions"
+                    />
                   }
 
                   <div class="slider-row">
@@ -930,6 +922,18 @@ export class BarcodeGeneratorComponent {
     { value: 'vcard' as QrTemplate, label: '聯絡人', icon: 'contact_page' },
     { value: 'email' as QrTemplate, label: '電子郵件', icon: 'email' },
     { value: 'sms' as QrTemplate, label: '簡訊', icon: 'sms' },
+  ];
+
+  readonly encryptionOptions = [
+    { value: 'WPA', label: 'WPA/WPA2' },
+    { value: 'WEP', label: 'WEP' },
+    { value: 'nopass', label: '無密碼' },
+  ];
+
+  readonly gradientOptions = [
+    { value: 'to-bottom', label: '由上而下' },
+    { value: 'to-right', label: '由左而右' },
+    { value: 'diagonal', label: '對角線' },
   ];
 
   ecLevels = [

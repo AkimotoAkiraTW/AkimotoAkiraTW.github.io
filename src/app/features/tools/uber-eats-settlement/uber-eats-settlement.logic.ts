@@ -262,7 +262,8 @@ export function parseOrderLineItem(
   const customizations = parseCustomizationOptions(subtitle);
   const unitCustomization = customizations.reduce((total, option) => total + option.price, 0);
 
-  const quantity = (item['quantity'] as number) || 1;
+  const rawQuantity = Number(item['quantity']);
+  const quantity = rawQuantity > 0 ? rawQuantity : 1;
   const totalCustomizationPrice = unitCustomization * quantity;
   const totalBasePrice = originalPrice - totalCustomizationPrice;
   const unitBasePrice = quantity > 0 ? totalBasePrice / quantity : 0;
@@ -291,5 +292,138 @@ export function parseOrderLineItem(
     finalPayable: finalPayablePrice,
     originalPayable: finalPayablePrice,
     unitBasePrice,
+  };
+}
+
+export type SplitMethod = 'proportional' | 'flat';
+
+export interface SettlementOptions {
+  settings: Record<string, ProductSetting>;
+  deliveryFee: number;
+  globalDiscount: number;
+  splitMethod: SplitMethod;
+}
+
+export interface SettlementResult<T> {
+  items: T[];
+  /** 分攤雜費前的餐點小計 */
+  foodSubtotal: number;
+}
+
+/** 依權重分配金額；權重全為 0 時均分 */
+function splitByWeight(amount: number, weights: readonly number[]): number[] {
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  return weights.map((weight) =>
+    total > 0 ? (weight / total) * amount : amount / weights.length,
+  );
+}
+
+/**
+ * 每人平攤同一金額，但沒有人會被折到負數：
+ * 某人餐點不足以扣抵時以 0 計，剩餘折扣由其他人繼續平分，總和才不會跑掉。
+ */
+function splitPerPerson(amount: number, subtotals: readonly number[]): number[] {
+  const adjustments = new Array<number>(subtotals.length).fill(0);
+  let active = subtotals.map((_, index) => index);
+  let remaining = amount;
+  while (active.length > 0) {
+    const share = remaining / active.length;
+    const exhausted = active.filter((index) => subtotals[index] + share < 0);
+    if (exhausted.length === 0) {
+      active.forEach((index) => (adjustments[index] = share));
+      break;
+    }
+    for (const index of exhausted) {
+      adjustments[index] = -subtotals[index];
+      remaining += subtotals[index];
+    }
+    active = active.filter((index) => !exhausted.includes(index));
+  }
+  return adjustments;
+}
+
+/**
+ * 把雜費淨額（正為費用、負為折扣）分攤到各品項，回傳各品項的最終應付。
+ * flat 以訂購人為單位平攤，不受每人點了幾項影響；折扣最多折到 0。
+ */
+export function allocateNetAdjustment(
+  lines: readonly { buyer: string; base: number }[],
+  net: number,
+  method: SplitMethod,
+): number[] {
+  const bases = lines.map((line) => line.base);
+  const pool = bases.reduce((sum, base) => sum + base, 0);
+  const amount = Math.max(net, -pool);
+  if (method === 'proportional' && pool > 0) {
+    return splitByWeight(amount, bases).map((share, i) => Math.max(0, bases[i] + share));
+  }
+
+  const people = new Map<string, number[]>();
+  lines.forEach((line, index) => {
+    people.set(line.buyer, [...(people.get(line.buyer) ?? []), index]);
+  });
+  const groups = [...people.values()];
+  const adjustments = splitPerPerson(
+    amount,
+    groups.map((indexes) => indexes.reduce((sum, i) => sum + bases[i], 0)),
+  );
+
+  const result = [...bases];
+  groups.forEach((indexes, person) => {
+    const shares = splitByWeight(adjustments[person], indexes.map((i) => bases[i]));
+    indexes.forEach((i, k) => (result[i] = Math.max(0, bases[i] + shares[k])));
+  });
+  return result;
+}
+
+/** 計算每個品項的應付金額；不修改傳入的資料。 */
+export function settleItems<T extends ParsedLineItem>(
+  source: readonly T[],
+  options: SettlementOptions,
+): SettlementResult<T> {
+  // 依自定義加價更新原價與原始應付
+  const items = source.map((item) => {
+    const customizationPrice = Math.max(0, Number(item.customizationPrice) || 0);
+    const base = item.unitBasePrice * (item.quantity || 1);
+    return {
+      ...item,
+      customizationPrice,
+      price: base + customizationPrice,
+      originalPayable: Math.max(0, base - item.explicitDiscount + customizationPrice),
+    };
+  });
+
+  // 按品項統計數量與最高底價，用於計算買一送一
+  const groups = new Map<string, { totalQty: number; maxUnitBase: number }>();
+  for (const item of items) {
+    const group = groups.get(item.itemName) ?? { totalQty: 0, maxUnitBase: 0 };
+    group.totalQty += item.quantity;
+    group.maxUnitBase = Math.max(group.maxUnitBase, item.unitBasePrice);
+    groups.set(item.itemName, group);
+  }
+
+  const lines = items.map((item) => {
+    const setting = options.settings[item.itemName];
+    let base = item.originalPayable; // JSON 折後價（收據劃線後數字）
+    if (setting?.source === 'manual' && setting.isBogo) {
+      // 免費杯數 = 總量的一半（向下取整），不超過設定上限，再依杯數分給各訂購人
+      const { totalQty, maxUnitBase } = groups.get(item.itemName)!;
+      const freeCups = Math.min(Math.floor(totalQty / 2), setting.bogoLimit ?? Infinity);
+      base = item.price - (item.quantity / totalQty) * freeCups * maxUnitBase;
+    } else if (setting?.source === 'manual' && setting.isGift) {
+      base = item.customizationPrice; // 贈品底價免除，僅付加料費
+    }
+    return { buyer: item.buyer, base: Math.max(0, base) };
+  });
+
+  const payables = allocateNetAdjustment(
+    lines,
+    options.deliveryFee - options.globalDiscount,
+    options.splitMethod,
+  );
+  const foodSubtotal = lines.reduce((sum, line) => sum + line.base, 0);
+  return {
+    items: items.map((item, i) => ({ ...item, finalPayable: payables[i] })),
+    foodSubtotal: Math.round(foodSubtotal * 100) / 100,
   };
 }

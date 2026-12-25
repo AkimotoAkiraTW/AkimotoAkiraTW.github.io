@@ -71,7 +71,7 @@ import { JsonNodeComponent } from './json-node.component';
                 }
               </div>
             </mat-card>
-          } @else if (parsedData()) {
+          } @else if (hasResult()) {
             <mat-card appearance="outlined" class="viewer-card">
               <mat-tab-group animationDuration="0ms">
                 <mat-tab>
@@ -224,13 +224,14 @@ export class JsonFormatterComponent {
   
   inputJson = '';
   parsedData = signal<any>(null);
+  /** 0、false、null、"" 都是合法 JSON，不能用值的真假判斷有無結果。 */
+  hasResult = signal(false);
   error = signal('');
   errorDetail = signal('');
   canRepair = signal(false);
 
   formattedJson = computed(() => {
-    const data = this.parsedData();
-    return data ? JSON.stringify(data, null, 2) : '';
+    return this.hasResult() ? JSON.stringify(this.parsedData(), null, 2) : '';
   });
 
   process(): void {
@@ -251,8 +252,10 @@ export class JsonFormatterComponent {
 
     try {
       this.parsedData.set(JSON.parse(raw));
+      this.hasResult.set(true);
     } catch (e) {
       this.parsedData.set(null);
+      this.hasResult.set(false);
       const err = e as Error;
       this.error.set('JSON 格式語法錯誤');
       
@@ -339,6 +342,9 @@ export class JsonFormatterComponent {
   clear(): void {
     this.inputJson = '';
     this.parsedData.set(null);
+    this.hasResult.set(false);
     this.error.set('');
+    this.errorDetail.set('');
+    this.canRepair.set(false);
   }
 }

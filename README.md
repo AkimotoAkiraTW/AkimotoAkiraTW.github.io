@@ -34,11 +34,19 @@
 npm run content              # 同步衍生檔 + 驗證（改 tools / blog 後、commit 前）
 npm run tool:create -- <id>    # 新工具 scaffold
 npm run build                  # 內含 content，再 Angular 建置
+npm test                       # 單元測試（無頭 Chrome；找不到瀏覽器時設定 CHROME_BIN）
 ```
 
 - 需要 **Node.js**（執行腳本），與 Git 無關；不必為了 content 而完整 `ng build`。
 - CI：`content-check` 驗證 PR；`deploy` 在 `build` 時會再跑一輪 `content`。
 - 請勿手改 README 的工具列表區塊；`site.json` 不再存放工具清單。
+
+### 程式分層
+
+- `*.logic.ts`／`*.service.ts`：計算與解析規則，不碰畫面，附 `*.spec.ts` 測試。
+- `*.component.ts`：只處理輸入、狀態與呈現。template 或 `computed` 會讀到的狀態一律用 `signal`，一般欄位不會觸發重算。
+- `src/app/shared/utils/`：CSV、下載、檔案編碼與本機儲存等共用處理。
+- `core/config/storage-keys.ts`：localStorage 鍵的單一來源；列在這裡的資料會自動納入工具箱的「資料備份」。新增需備份的 IndexedDB 資料表時，請一併更新 `core/services/backup.service.ts`。
 
 ## 🚀 技術棧
 

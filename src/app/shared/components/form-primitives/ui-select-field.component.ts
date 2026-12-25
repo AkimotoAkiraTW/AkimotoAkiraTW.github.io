@@ -43,12 +43,8 @@ export interface UiSelectOption {
       <mat-label>{{ label() }}</mat-label>
       @if (field()) {
         <mat-select [formField]="field()!" [compareWith]="compareWith()">
-          @if (options().length) {
-            @for (opt of options(); track opt.value) {
-              <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
-            }
-          } @else {
-            <ng-content />
+          @for (opt of options(); track opt.value) {
+            <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
           }
         </mat-select>
         @if (showError()) {
@@ -56,19 +52,15 @@ export interface UiSelectOption {
         }
       } @else {
         <mat-select
-          [(ngModel)]="adapterModel"
+          [ngModel]="adapterModel()"
           [ngModelOptions]="{ standalone: true }"
           [compareWith]="compareWith()"
           [disabled]="isDisabled()"
           (ngModelChange)="onAdapterChange($event)"
           (blur)="onTouched()"
         >
-          @if (options().length) {
-            @for (opt of options(); track opt.value) {
-              <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
-            }
-          } @else {
-            <ng-content />
+          @for (opt of options(); track opt.value) {
+            <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
           }
         </mat-select>
       }
@@ -91,7 +83,8 @@ export interface UiSelectOption {
 })
 export class UiSelectFieldComponent implements ControlValueAccessor {
   readonly label = input.required<string>();
-  readonly options = input<readonly UiSelectOption[]>([]);
+  /** 選項一律由此傳入：mat-select 抓不到從外層投影進來的 mat-option。 */
+  readonly options = input.required<readonly UiSelectOption[]>();
   readonly field = input<UiFormFieldPath | null>(null);
   readonly hint = input<string | undefined>(undefined);
   readonly errorFallback = input('此欄位有誤');
@@ -102,7 +95,7 @@ export class UiSelectFieldComponent implements ControlValueAccessor {
 
   readonly errorTextOverride = input<string | undefined>(undefined, { alias: 'errorMessage' });
 
-  protected adapterModel: unknown = null;
+  protected readonly adapterModel = signal<unknown>(null);
   protected isDisabled = signal(false);
 
   private onChange: (value: unknown) => void = () => {};
@@ -120,7 +113,7 @@ export class UiSelectFieldComponent implements ControlValueAccessor {
   });
 
   writeValue(value: unknown): void {
-    this.adapterModel = value;
+    this.adapterModel.set(value);
   }
 
   registerOnChange(fn: (value: unknown) => void): void {
@@ -136,7 +129,7 @@ export class UiSelectFieldComponent implements ControlValueAccessor {
   }
 
   onAdapterChange(value: unknown): void {
-    this.adapterModel = value;
+    this.adapterModel.set(value);
     this.onChange(value);
   }
 }

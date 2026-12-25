@@ -6,14 +6,14 @@ import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatCardModule } from '@angular/material/card';
-import { MatOptionModule } from '@angular/material/core';
 import {
   UiSelectFieldComponent,
   UiTextFieldComponent,
 } from '../../../shared/components/form-primitives';
 import { MatTooltipModule } from '@angular/material/tooltip';
+import { readTextFile } from '../../../shared/utils/text-file';
 import { ToolLayoutComponent } from '../tool-layout.component';
-import { MediaParserService, MediaRecord } from './media-parser.service';
+import { MediaParserService, MediaRecord, countDuplicateRecords } from './media-parser.service';
 
 const PAGE_SIZE = 50;
 
@@ -23,7 +23,7 @@ const PAGE_SIZE = 50;
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     FormsModule, MatButtonModule, MatIconModule, MatCardModule,
-    MatOptionModule, UiSelectFieldComponent, UiTextFieldComponent, MatTooltipModule,
+    UiSelectFieldComponent, UiTextFieldComponent, MatTooltipModule,
     ToolLayoutComponent,
   ],
   template: `
@@ -42,8 +42,8 @@ const PAGE_SIZE = 50;
               <mat-icon inline>percent</mat-icon> 一般應稅稅率
             </label>
             <div class="rate-input-wrap">
-              <input type="number" class="rate-input" [(ngModel)]="generalRatePct"
-                     (ngModelChange)="onRateChange()" min="0" max="100" step="0.1">
+              <input type="number" class="rate-input" [ngModel]="generalRatePct()"
+                     (ngModelChange)="setGeneralRate($event)" min="0" max="100" step="0.1">
               <span class="rate-unit">%</span>
             </div>
           </div>
@@ -54,8 +54,8 @@ const PAGE_SIZE = 50;
               <span class="rate-hint" matTooltip="第79碼有值時適用（如酒家25%、夜總會15%）">?</span>
             </label>
             <div class="rate-input-wrap">
-              <input type="number" class="rate-input" [(ngModel)]="specialRatePct"
-                     (ngModelChange)="onRateChange()" min="0" max="100" step="0.1">
+              <input type="number" class="rate-input" [ngModel]="specialRatePct()"
+                     (ngModelChange)="setSpecialRate($event)" min="0" max="100" step="0.1">
               <span class="rate-unit">%</span>
             </div>
           </div>
@@ -65,7 +65,7 @@ const PAGE_SIZE = 50;
 
     <!-- 上傳區 -->
     <div class="drop-zone" [class.dragover]="isDragging()"
-         (click)="fileInput.click()"
+         (click)="fileInput.value = ''; fileInput.click()"
          (dragover)="onDragOver($event)" (dragleave)="onDragLeave($event)" (drop)="onDrop($event)">
       <input #fileInput type="file" accept=".txt,.TXT" multiple style="display:none"
              (change)="onFileChange($event)">
@@ -73,6 +73,10 @@ const PAGE_SIZE = 50;
       <div class="drop-title">拖曳或點選上傳媒體申報檔 (.TXT)</div>
       <div class="drop-sub">支援一次上傳多個 TXT 檔案</div>
     </div>
+
+    @for (notice of notices(); track notice) {
+      <p class="parse-notice" role="status"><mat-icon inline>warning</mat-icon> {{ notice }}</p>
+    }
 
     @if (allRows().length > 0) {
 
@@ -94,7 +98,7 @@ const PAGE_SIZE = 50;
 
         <!-- 一般應稅 -->
         <div class="stat-group">
-          <div class="stat-group-title">⚡ 一般應稅（{{ generalRatePct }}%）— 依施行細則第 32-1 條整期逆算</div>
+          <div class="stat-group-title">⚡ 一般應稅（{{ generalRatePct() }}%）— 依施行細則第 32-1 條整期逆算</div>
           <div class="stat-grid">
             <div class="stat-card"><span class="stat-label">B2C 含稅總額</span><span class="stat-val">{{ fmt(stats().b2cGross) }}</span><span class="stat-sub">逆算來源</span></div>
             <div class="stat-card"><span class="stat-label">B2C 未稅銷售額</span><span class="stat-val green">{{ fmt(stats().b2cSalesAgg) }}</span></div>
@@ -108,7 +112,7 @@ const PAGE_SIZE = 50;
         <!-- 特種稅額（只在偵測到特種代號時顯示） -->
         @if (stats().specialB2cGross > 0 || stats().specialB2bSales > 0) {
           <div class="stat-group special-group">
-            <div class="stat-group-title">🔮 特種稅額（{{ specialRatePct }}%）— 第79碼有值</div>
+            <div class="stat-group-title">🔮 特種稅額（{{ specialRatePct() }}%）— 第79碼有值</div>
             <div class="stat-grid">
               <div class="stat-card"><span class="stat-label">B2C 含稅總額</span><span class="stat-val">{{ fmt(stats().specialB2cGross) }}</span></div>
               <div class="stat-card"><span class="stat-label">B2C 未稅銷售額</span><span class="stat-val green">{{ fmt(stats().specialB2cSalesAgg) }}</span></div>
@@ -135,24 +139,9 @@ const PAGE_SIZE = 50;
       <mat-card appearance="outlined" class="filter-card">
         <mat-card-content class="tool-form-shell">
           <div class="filter-row">
-            <ui-select-field class="filter-field" label="期別" [(ngModel)]="filterPeriod" (ngModelChange)="applyFilter()">
-              <mat-option value="all">全部期別</mat-option>
-              @for (p of periods(); track p) {
-                <mat-option [value]="p">{{ p }}</mat-option>
-              }
-            </ui-select-field>
-            <ui-select-field class="filter-field" label="類型" [(ngModel)]="filterType" (ngModelChange)="applyFilter()">
-              <mat-option value="all">全部</mat-option>
-              <mat-option value="b2c">自然人(B2C)</mat-option>
-              <mat-option value="b2b">法人(B2B)</mat-option>
-            </ui-select-field>
-            <ui-select-field class="filter-field" label="課稅別" [(ngModel)]="filterTax" (ngModelChange)="applyFilter()">
-              <mat-option value="all">全部</mat-option>
-              <mat-option value="1">應稅</mat-option>
-              <mat-option value="2">零稅率</mat-option>
-              <mat-option value="3">免稅</mat-option>
-              <mat-option value="F">作廢</mat-option>
-            </ui-select-field>
+            <ui-select-field class="filter-field" label="期別" [(ngModel)]="filterPeriod" (ngModelChange)="applyFilter()" [options]="periodOptions()" />
+            <ui-select-field class="filter-field" label="類型" [(ngModel)]="filterType" (ngModelChange)="applyFilter()" [options]="typeOptions" />
+            <ui-select-field class="filter-field" label="課稅別" [(ngModel)]="filterTax" (ngModelChange)="applyFilter()" [options]="taxOptions" />
             <ui-text-field
               class="filter-field search-field"
               label="搜尋"
@@ -161,7 +150,7 @@ const PAGE_SIZE = 50;
               placeholder="發票號碼 / 統編"
             />
             <span class="result-count">共 {{ filteredRows().length }} 筆</span>
-            <button mat-stroked-button (click)="svc.exportCsv(filteredRows(), generalRatePct/100, specialRatePct/100)">
+            <button mat-stroked-button (click)="svc.exportCsv(filteredRows(), generalRatePct()/100, specialRatePct()/100)">
               <mat-icon>download</mat-icon> 匯出 CSV
             </button>
             <button mat-button (click)="reset()">
@@ -195,7 +184,8 @@ const PAGE_SIZE = 50;
                     <td>
                       @if (r.taxType === '1') { <span class="badge badge-tax">應稅</span> }
                       @else if (r.taxType === '2') { <span class="badge badge-zero">零稅率</span> }
-                      @else if (r.taxType === '3' || r.taxType === 'F') { <span class="badge badge-ex">免稅/作廢</span> }
+                      @else if (r.taxType === '3') { <span class="badge badge-ex">免稅</span> }
+                      @else if (r.taxType === 'F') { <span class="badge badge-ex">作廢</span> }
                       @else { <span class="badge badge-ex">{{ r.taxType }}</span> }
                       @if (r.specialTaxCode) { <span class="badge badge-special">特種{{ r.specialTaxCode }}</span> }
                     </td>
@@ -237,6 +227,17 @@ const PAGE_SIZE = 50;
 </app-tool-layout>
   `,
   styles: [`
+    .parse-notice {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      margin: 0 0 12px;
+      border-radius: var(--radius-md);
+      background: var(--state-warning-soft);
+      color: var(--text-primary);
+    }
+
     .tool-content { padding-bottom: 60px; }
 
     /* 稅率設定卡 */
@@ -324,11 +325,12 @@ export class MediaDeclarationParserComponent {
   svc = inject(MediaParserService);
 
   // ── 稅率 ──────────────────────────────────────────────────────────────────
-  generalRatePct = 5;
-  specialRatePct = 25;
+  readonly generalRatePct = signal(5);
+  readonly specialRatePct = signal(25);
 
   // ── 狀態 ──────────────────────────────────────────────────────────────────
   isDragging  = signal(false);
+  notices     = signal<string[]>([]);
   allRows     = signal<MediaRecord[]>([]);
   filteredRows = signal<MediaRecord[]>([]);
   currentPage = signal(1);
@@ -345,8 +347,25 @@ export class MediaDeclarationParserComponent {
     [...new Set(this.allRows().map(r => r.period))].sort()
   );
 
+  readonly periodOptions = computed(() => [
+    { value: 'all', label: '全部期別' },
+    ...this.periods().map(period => ({ value: period, label: period })),
+  ]);
+  readonly typeOptions = [
+    { value: 'all', label: '全部' },
+    { value: 'b2c', label: '自然人(B2C)' },
+    { value: 'b2b', label: '法人(B2B)' },
+  ];
+  readonly taxOptions = [
+    { value: 'all', label: '全部' },
+    { value: '1', label: '應稅' },
+    { value: '2', label: '零稅率' },
+    { value: '3', label: '免稅' },
+    { value: 'F', label: '作廢' },
+  ];
+
   readonly stats = computed(() =>
-    this.svc.calcStats(this.allRows(), this.generalRatePct / 100, this.specialRatePct / 100)
+    this.svc.calcStats(this.allRows(), this.generalRatePct() / 100, this.specialRatePct() / 100)
   );
 
   readonly pageRows = computed(() => {
@@ -367,11 +386,22 @@ export class MediaDeclarationParserComponent {
   private async handleFiles(files: FileList | null | undefined) {
     if (!files?.length) return;
     const parsed: MediaRecord[] = [];
+    let skipped = 0;
     for (const file of Array.from(files)) {
-      const text = await file.text();
-      parsed.push(...this.svc.parseFile(text, file.name));
+      const text = await readTextFile(file);
+      const result = this.svc.parseFile(text, file.name);
+      parsed.push(...result.records);
+      skipped += result.skipped;
     }
+    const duplicates = countDuplicateRecords(parsed);
     this.allRows.set(parsed);
+    const { unclassifiedCount } = this.stats();
+    this.notices.set([
+      ...(parsed.length === 0 ? ['找不到任何申報資料，請確認檔案為國稅局媒體申報檔。'] : []),
+      ...(skipped > 0 ? [`有 ${skipped} 行長度不足，未納入計算。`] : []),
+      ...(duplicates > 0 ? [`有 ${duplicates} 筆內容完全重複，金額會重複計算。`] : []),
+      ...(unclassifiedCount > 0 ? [`有 ${unclassifiedCount} 筆課稅別無法辨識，未計入銷售額。`] : []),
+    ]);
     this.applyFilter();
   }
 
@@ -391,7 +421,8 @@ export class MediaDeclarationParserComponent {
     this.currentPage.set(1);
   }
 
-  onRateChange() { /* stats computed 自動重新計算 */ }
+  setGeneralRate(value: unknown) { this.generalRatePct.set(this.toRate(value)); }
+  setSpecialRate(value: unknown) { this.specialRatePct.set(this.toRate(value)); }
 
   goPage(p: number) {
     if (p < 1 || p > this.totalPages()) return;
@@ -399,12 +430,18 @@ export class MediaDeclarationParserComponent {
   }
 
   reset() {
+    this.notices.set([]);
     this.allRows.set([]);
     this.filteredRows.set([]);
     this.filterPeriod = 'all';
     this.filterType   = 'all';
     this.filterTax    = 'all';
     this.searchText   = '';
+  }
+
+  /** 清空輸入時 number input 會給 null；稅率限制在 0–100 */
+  private toRate(value: unknown): number {
+    return Math.min(100, Math.max(0, Number(value) || 0));
   }
 
   fmt(n: number) { return '$' + n.toLocaleString(); }

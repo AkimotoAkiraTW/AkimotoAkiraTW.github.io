@@ -12,6 +12,8 @@
  * [6+m..] excluded bitmask  (ceil(range/8) bytes)
  */
 
+import { SYSTEM_LIMITS } from './combination-calculator.logic';
+
 export interface ShareState {
   min: number;
   max: number;
@@ -132,6 +134,7 @@ export function unpackState(encoded: string): ShareState | null {
     if (min > max || n < 1 || k < 1 || k > n) return null;
 
     const range = max - min + 1;
+    if (range > SYSTEM_LIMITS.MAX_POOL_SIZE) return null;
     const bitmaskByteCount = Math.ceil(range / 8);
     const expectedSize = HEADER_SIZE + bitmaskByteCount * 2;
 

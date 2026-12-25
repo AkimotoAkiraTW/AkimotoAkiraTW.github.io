@@ -13,7 +13,9 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
 import { MatTooltipModule } from '@angular/material/tooltip';
+import { downloadBlob, localDateStamp } from '../../../shared/utils/download';
 import { ThemeService } from '../../../core/services/theme.service';
+import { STORAGE_KEYS } from '../../../core/config/storage-keys';
 import { ToolLayoutComponent } from '../tool-layout.component';
 import { buildMarkdownPreview, escapeHtml } from './markdown-preview';
 
@@ -21,7 +23,7 @@ type MermaidApi = typeof import('mermaid').default;
 type ViewMode = 'split' | 'edit' | 'preview';
 type TemplateId = 'flowchart' | 'sequence' | 'er';
 
-const STORAGE_KEY = 'kc_smart_notepad_content';
+const STORAGE_KEY = STORAGE_KEYS.note;
 const TEMPLATES: Record<TemplateId, string> = {
   flowchart: '```mermaid\ngraph LR\n    A[步驟一] --> B(步驟二)\n    B --> C{決策點}\n    C -->|選項1| D[結果A]\n    C -->|選項2| E[結果B]\n```\n',
   sequence: '```mermaid\nsequenceDiagram\n    A->>B: 請求\n    B-->>A: 回應\n```\n',
@@ -339,14 +341,10 @@ export class MarkdownEditorComponent {
   }
 
   downloadMarkdown() {
-    const stamp = new Date().toISOString().slice(0, 10);
-    const blob = new Blob([this.content()], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `note-${stamp}.md`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(
+      new Blob([this.content()], { type: 'text/markdown;charset=utf-8' }),
+      `note-${localDateStamp()}.md`,
+    );
   }
 
   clearContent() {

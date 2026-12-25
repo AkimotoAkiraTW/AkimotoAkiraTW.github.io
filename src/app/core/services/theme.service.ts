@@ -1,4 +1,5 @@
 import { Injectable, signal, effect, Injector, inject } from '@angular/core';
+import { readStorage, writeStorage } from '../../shared/utils/storage';
 
 export type Theme = 'light' | 'dark';
 
@@ -12,7 +13,7 @@ export class ThemeService {
     effect(() => {
       const current = this.theme();
       document.documentElement.classList.toggle('dark-theme', current === 'dark');
-      localStorage.setItem(ThemeService.STORAGE_KEY, current);
+      writeStorage(ThemeService.STORAGE_KEY, current);
     }, { injector: this.injector });
   }
 
@@ -21,8 +22,8 @@ export class ThemeService {
   }
 
   private getInitialTheme(): Theme {
-    const stored = localStorage.getItem(ThemeService.STORAGE_KEY) as Theme | null;
-    if (stored) return stored;
+    const stored = readStorage(ThemeService.STORAGE_KEY);
+    if (stored === 'light' || stored === 'dark') return stored;
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
 }
